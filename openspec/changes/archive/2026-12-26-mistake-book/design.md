@@ -62,7 +62,7 @@
    - 空态：说明 + "载入示例数据"按钮（调用 `loadSamplesIfNeeded()`），无虚构图表。
    - 薄弱词图表上限 `maxChartWords = 8`，超出部分在列表/详情中仍可见；全部为 0 时展示"暂无薄弱词"。
    - `RootTabView` 用 `MistakeBookView` 替换 `MistakeBookPlaceholderView`；删除占位视图文件。
-   - 依赖注入：`EnglishCoachApp` 创建 `MistakeBookStore` 与容器，`.environment(store)` + `.modelContainer(container)`；`RootTabView` 通过环境取出 store 传给 `SpeakingAssessmentView(mistakeBook:)` 与 `HomeworkExplainView(mistakeBook:)`，两 View 再注入各自 ViewModel。
+   - 依赖注入：`EnglishCoachApp` 创建 `MistakeBookStore`（内部持有 `ModelContainer` / `ModelContext`）并 `.environment(store)`；界面不使用 `@Query`，因此无需额外挂 `.modelContainer`。`RootTabView` 通过环境取出 store 传给 `SpeakingAssessmentView(mistakeBook:)` 与 `HomeworkExplainView(mistakeBook:)`，两 View 再注入各自 ViewModel。
 
 6. **示例数据**
 
@@ -105,6 +105,15 @@
 - [SwiftData 在模拟器/测试环境不稳定] → 存储层通过内存 `ModelContainer` 可单测；失败降级内存容器并提示。
 - [图表词过多/为空] → 柱状图限制 Top 8，其余在列表可见；空态与数据不足有明确文案。
 - [结果页新增保存按钮影响既有布局] → 以最小行内按钮接入结果区底部，不改变原有结果展示与管理逻辑。
+
+## 实测记录（2026-12-26）
+
+- 单元测试：147 个测试 / 29 个套件全部通过，含 `MistakeModelsTests`、`MistakeRecordFactoryTests`、`MistakeReportBuilderTests`、`ReviewSchedulerTests`、`MistakeSampleDataTests`、`MistakeBookStoreTests` 与两个 ViewModel 保存入口用例。
+- 模拟器端到端（iPhone 16 / iOS 18.0，通过临时 UI 测试副本执行，不修改仓库测试）：
+  - 空态展示"还没有错题记录"与"载入示例数据"；载入后出现 4 条记录、今日待复习 5 项、薄弱词柱状图、趋势折线图与观察项（`to`、`under` 仅作观察项，不进入薄弱点）。
+  - 标记"已复习"后今日待复习由 5 项减为 4 项；进入详情删除记录后"全部记录"由 4 减为 3。
+  - 口语跟读导入 `audio-test/12月26日 4.m4a` 后点"加入错题本"，按钮变为"已加入错题本"，错题本记录数由 3 变 4；拍照讲题选示例题目生成讲解后保存，记录数由 4 变 5，列表、观察项与趋势均同步更新。
+- 未新增权限键与第三方依赖；`project.yml` 与 `Resources/Info.plist` 未改动。
 
 ## Migration Plan
 
