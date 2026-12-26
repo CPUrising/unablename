@@ -8,7 +8,7 @@ struct PracticeAudioPlayerTests {
         let audio = PracticeAudioPlayer()
         for _ in 0..<2 {
             audio.playWord("cat")
-            audio.playSentence(audioURL: URL(fileURLWithPath: "/missing.m4a"), text: "A cat", slow: true, loop: true)
+            audio.playSentence(audioURL: URL(fileURLWithPath: "/missing.m4a"), text: "A cat", slow: true, loop: false)
             #expect(audio.isPlaying)
             audio.stop()
             audio.stop()

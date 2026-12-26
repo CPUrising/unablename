@@ -92,6 +92,10 @@ final class SpeakingAssessmentViewModel {
         }
     }
 
+    private var pendingRecording: UUID?
+    private var pendingImport: UUID?
+    var isStartingRecording: Bool { pendingRecording != nil }
+
     var isRecording: Bool { phase == .recording }
     var isProcessing: Bool { phase == .processing }
     var isPlayingDemo: Bool { demonstrationPlayer.isPlaying }
@@ -211,7 +215,7 @@ final class SpeakingAssessmentViewModel {
     }
 
     func importAudioFile(from url: URL) async {
-        guard phase != .recording, phase != .processing else { return }
+        guard !isStartingRecording, phase != .recording, phase != .processing else { return }
         demonstrationPlayer.stop()
         cancelTasks()
         clearUserAudio()
@@ -248,8 +252,11 @@ final class SpeakingAssessmentViewModel {
         }
 
         phase = .processing
+        let id = UUID()
+        pendingImport = id
+        defer { if pendingImport == id { pendingImport = nil } }
         let authorized = await speechRecognizer.requestAuthorization()
-        guard !Task.isCancelled, phase == .processing else {
+        guard pendingImport == id, !Task.isCancelled, phase == .processing else {
             try? FileManager.default.removeItem(at: destination)
             return
         }
@@ -344,7 +351,7 @@ final class SpeakingAssessmentViewModel {
     // MARK: - Private
 
     private func beginRecording(isRetryAttempt: Bool) async {
-        guard phase == .ready || phase == .result else { return }
+        guard !isStartingRecording, phase == .ready || phase == .result else { return }
         demonstrationPlayer.stop()
         cancelTasks()
         clearUserAudio()
@@ -356,8 +363,11 @@ final class SpeakingAssessmentViewModel {
         }
         phase = .ready
 
+        let id = UUID()
+        pendingRecording = id
+        defer { if pendingRecording == id { pendingRecording = nil } }
         let granted = await audioRecorder.requestPermissions()
-        guard !Task.isCancelled else { return }
+        guard pendingRecording == id, !Task.isCancelled else { return }
         guard granted else {
             permissionAlertMessage = "录音评测需要麦克风与语音识别权限，请在系统设置中允许访问。"
             isPermissionAlertPresented = true
@@ -368,12 +378,13 @@ final class SpeakingAssessmentViewModel {
         do {
             try await audioRecorder.start()
         } catch {
-            guard !Task.isCancelled else { return }
+            guard pendingRecording == id, !Task.isCancelled else { return }
             errorMessage = (error as? LocalizedError)?.errorDescription ?? "录音失败，请重试。"
             phase = .ready
             return
         }
 
+        guard pendingRecording == id else { return }
         guard !Task.isCancelled else {
             audioRecorder.cancel()
             return
@@ -411,7 +422,7 @@ final class SpeakingAssessmentViewModel {
         recordingTimerTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(max(0.01, self?.timerInterval ?? 0.1) * 1_000_000_000))
-                guard let self, self.phase == .recording else { return }
+                guard !Task.isCancelled, let self, self.phase == .recording else { return }
                 let elapsed = Date().timeIntervalSince(self.recordingStartedAt ?? Date())
                 self.recordingDuration = min(elapsed, self.maxRecordingDuration)
                 if elapsed >= self.maxRecordingDuration {
@@ -547,6 +558,8 @@ final class SpeakingAssessmentViewModel {
     }
 
     private func cancelTasks() {
+        pendingRecording = nil
+        pendingImport = nil
         recordingTimerTask?.cancel()
         recordingTimerTask = nil
         processingTask?.cancel()

@@ -20,9 +20,9 @@ final class PracticeViewModel {
         switch flow.step {
         case .wordCard(let i): audioPlayer.playWord(plan.wordCards[i].word)
         case .chunk(let i):
-            audioPlayer.playSentence(audioURL: nil, text: plan.chunks[i].text, slow: true, loop: true)
+            audioPlayer.playSentence(audioURL: nil, text: plan.chunks[i].text, slow: true, loop: false)
         case .finished:
-            audioPlayer.playSentence(audioURL: demoAudioURL, text: plan.sentence, slow: true, loop: true)
+            audioPlayer.playSentence(audioURL: demoAudioURL, text: plan.sentence, slow: true, loop: false)
         }
     }
 

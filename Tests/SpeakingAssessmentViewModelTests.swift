@@ -5,6 +5,7 @@ import Testing
 @MainActor
 private final class MockAudioRecorder: AudioRecording {
     var permissionsGranted = true
+    var permissionHandler: (() async -> Bool)?
     var startError: Error?
     var output: RecordingOutput?
     private(set) var requestCallCount = 0
@@ -14,6 +15,7 @@ private final class MockAudioRecorder: AudioRecording {
 
     func requestPermissions() async -> Bool {
         requestCallCount += 1
+        if let permissionHandler { return await permissionHandler() }
         return permissionsGranted
     }
 
@@ -434,11 +436,13 @@ struct SpeakingAssessmentViewModelTests {
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
+        let originalSamples = viewModel.samples
         await viewModel.importAudioFile(from: demoURL)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.phase == .result)
         #expect(viewModel.assessment != nil)
+        #expect(viewModel.samples == originalSamples)
         #expect(viewModel.errorMessage == nil)
         #expect(recognizer.authorizationRequestCount == 1)
         #expect(recognizer.transcribeCallCount == 1)
@@ -1251,5 +1255,76 @@ extension SpeakingAssessmentViewModelTests {
         #expect(vm.assessment != nil)
         vm.startPractice()
         #expect(!vm.canStartPractice && !vm.isPracticePresented && vm.practicePlan == nil)
+    }
+}
+
+extension SpeakingAssessmentViewModelTests {
+    @Test("离开跟读保留选句，换句清除上一轮结果")
+    func selectionAfterLeavingDetail() async throws {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let vm = SpeakingAssessmentViewModel(audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration })
+        let target = vm.samples[1]
+        vm.selectSample(target)
+        await vm.startRecording()
+        vm.stopRecording()
+        await waitUntil { vm.phase == .result }
+        let result = try #require(vm.assessment)
+        vm.startPractice()
+        vm.finishPractice()
+        #expect(vm.assessment == result && vm.hasUserAudio)
+        vm.cancelAll()
+        #expect(vm.selectedSample == target && !vm.hasUserAudio)
+        vm.selectSample(vm.samples[0])
+        #expect(vm.assessment == nil && vm.phase == .ready)
+    }
+}
+
+extension SpeakingAssessmentViewModelTests {
+    @Test("退出后忽略迟到的权限结果，等待时不重复请求")
+    func leaveDuringAuthorization() async {
+        let recorder = MockAudioRecorder()
+        var response: CheckedContinuation<Bool, Never>?
+        recorder.permissionHandler = { await withCheckedContinuation { response = $0 } }
+        let vm = SpeakingAssessmentViewModel(audioRecorder: recorder, demonstrationPlayer: MockDemoPlayer())
+        let request = Task { await vm.startRecording() }
+        await waitUntil { response != nil }
+        #expect(vm.isStartingRecording)
+        await vm.startRecording()
+        #expect(recorder.requestCallCount == 1)
+        vm.cancelAll()
+        response?.resume(returning: true)
+        await request.value
+        #expect(!vm.isStartingRecording && vm.phase == .ready)
+        #expect(recorder.startCallCount == 0 && vm.assessment == nil)
+    }
+
+    @Test("录音启动失败后可恢复，取消不评测，重复结束仅提交一次")
+    func cancelAndRecoverRecording() async {
+        let recorder = MockAudioRecorder()
+        let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
+        recorder.startError = SpeakingError.recordingFailed("测试失败")
+        recorder.output = makeOutput()
+        let vm = SpeakingAssessmentViewModel(audioRecorder: recorder, speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(), advisorProvider: { throw LLMError.missingConfiguration })
+        await vm.startRecording()
+        #expect(vm.errorMessage != nil && !vm.isStartingRecording)
+        recorder.startError = nil
+        await vm.startRecording()
+        #expect(vm.isRecording && vm.errorMessage == nil)
+        vm.cancelAll()
+        vm.stopRecording()
+        #expect(vm.phase == .ready && vm.assessment == nil)
+        #expect(recorder.cancelCallCount == 1 && recorder.stopCallCount == 0)
+        #expect(recognizer.transcribeCallCount == 0)
+        await vm.startRecording()
+        vm.stopRecording()
+        vm.stopRecording()
+        await waitUntil { vm.phase == .result }
+        #expect(vm.phase == .result)
+        #expect(recorder.stopCallCount == 1 && recognizer.transcribeCallCount == 1)
     }
 }

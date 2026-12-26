@@ -6,10 +6,9 @@
 
 ## 1. 拍照讲题
 
-[讲题提示词](../Core/LLM/HomeworkPrompt.swift)面向家长，要求一次提供知识点、步骤、参考答案和辅导提示。[结果页](../Features/HomeworkExplain/HomeworkExplainView.swift)直接展示并朗读讲解。孩子能查到答案，但缺少先试一次的机会。
+[讲题提示词](../Core/LLM/HomeworkPrompt.swift)面向家长，要求一次提供知识点、步骤、参考答案和辅导提示。[结果页](../Features/HomeworkExplain/HomeworkExplainView.swift)直接展示并朗读讲解。用户确认现有流程已满足需求。
 
-- 保留图片输入、识别校对、取消重试和朗读。先给一句孩子能执行的提示，再由孩子选择继续提示或查看答案。允许在纸上作答。例题「She ___ to school every day」先问「谁每天去上学？圈出这个词」，再提示观察动词变化。核对时解释为什么选 goes。
-- 提示阶段的屏幕、朗读、失败回退都要避免提前揭晓。不能只折叠文字却朗读全文。原有家长提示可作补充。先支持单题，题意不完整时提示校对，不猜题。
+- 保留识别校对、直接讲解、取消重试、朗读及收藏。C-03 分阶段提示方案已撤回。
 - [讲题状态](../Features/HomeworkExplain/HomeworkExplainViewModel.swift)保存时读取当前题干与已有讲解。完成后可编辑题干，存在新题配旧解的风险。先用题 A 生成讲解，再改为题 B，验证保存、朗读、取消和迟到响应。此项是静态审查发现，尚未复现。
 
 ## 2. 口语跟读与练习
@@ -38,7 +37,7 @@
 
 | 路径 | 触发与内容 | 当前说明与后续验收 |
 |---|---|---|
-| [拍照讲题](../Core/LLM/LLMClient.swift) | 点讲解后将校对后的题目文字交给配置的大模型，讲题请求不附原图 | 讲题主视图未见发送说明。C-03 应提示先删去姓名、班级等无关文字 |
+| [拍照讲题](../Core/LLM/LLMClient.swift) | 点讲解后将校对后的题目文字交给配置的大模型，讲题请求不附原图 | 讲题主视图未见发送说明。演示时选用不含姓名、班级等信息的样题 |
 | [口语建议](../Features/SpeakingAssessment/SpeakingAssessmentViewModel.swift) | 配置可用时，评测完成和人工改判后自动请求建议。[请求内容](../Core/Speaking/SpeakingFeedbackPrompt.swift)含目标句、识别文本、等级、逐词差异及语速、时长等，不附原录音 | 口语主视图未见提前说明。C-04 需明确何时联网，并评估允许只用现有本地建议 |
 | [系统语音识别](../Core/Speech/SpeechFrameworkRecognizer.swift) | 设备支持时要求端侧识别，不支持时未强制离线 | 不能承诺录音始终只在本机处理。与大模型建议分开告知 |
 | [自定义示范转写](../Features/SpeakingAssessment/CustomSampleImportSheet.swift) | 用户主动选择大模型识别后，[转写客户端](../Core/LLM/AudioTranscriptionClient.swift)发送音频和文件名 | 已有上传按钮说明，保留。普通跟读无需使用该入口 |

@@ -7,12 +7,14 @@ private final class PracticeSpy: PracticeAudioPlaying {
     var isPlaying = false
     var text = ""
     var url: URL?
-    var loopsSlowly = false
+    var playsOnceSlowly = false
+    var playCount = 0
     func playSentence(audioURL: URL?, text: String, slow: Bool, loop: Bool) {
         isPlaying = true
         self.text = text
+        playCount += 1
         url = audioURL
-        loopsSlowly = slow && loop
+        playsOnceSlowly = slow && !loop
     }
     func playWord(_ word: String) { text = word; isPlaying = true }
     func stop() { isPlaying = false }
@@ -32,7 +34,7 @@ struct PracticeViewModelTests {
         #expect(!spy.isPlaying && !vm.isParentScriptExpanded)
         vm.goToChunk(1)
         vm.playCurrentDemonstration()
-        #expect(spy.loopsSlowly && spy.text == plan.chunks[1].text)
+        #expect(spy.playsOnceSlowly && spy.text == plan.chunks[1].text)
         vm.goToPreviousChunk()
         #expect(!spy.isPlaying && vm.flow.step == .chunk(0))
         vm.goToCard(0)
@@ -56,10 +58,14 @@ extension PracticeViewModelTests {
         let vm = PracticeViewModel(plan: plan, demoAudioURL: url, audioPlayer: spy)
         #expect(vm.flow.step == .chunk(0))
         vm.playCurrentDemonstration()
-        #expect(spy.url == nil && spy.loopsSlowly)
+        #expect(spy.url == nil && spy.playsOnceSlowly)
         vm.completeCurrentStep()
         vm.playCurrentDemonstration()
-        #expect(spy.url == url && spy.loopsSlowly && spy.text == "Hello")
+        #expect(spy.url == url && spy.playsOnceSlowly && spy.text == "Hello")
+        #expect(spy.playCount == 2)
+        spy.stop()
+        vm.playCurrentDemonstration()
+        #expect(spy.playCount == 3 && spy.playsOnceSlowly)
         vm.cancelAll()
         #expect(!spy.isPlaying)
     }
