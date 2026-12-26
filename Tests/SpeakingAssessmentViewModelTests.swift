@@ -158,6 +158,32 @@ struct SpeakingAssessmentViewModelTests {
         }
     }
 
+    private func makeCustomStore() -> (store: CustomSampleStore, root: URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("speaking-custom-store-\(UUID().uuidString)", isDirectory: true)
+        return (CustomSampleStore(rootDirectory: root), root)
+    }
+
+    private func addCustomSample(
+        to store: CustomSampleStore,
+        text: String,
+        duration: TimeInterval = 2.0,
+        fileName: String = "sample.m4a"
+    ) throws -> CustomSpeakingSampleRecord {
+        let audioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("speaking-custom-audio-\(UUID().uuidString).m4a")
+        try Data("fake-audio".utf8).write(to: audioURL)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+        return try store.add(
+            confirmedText: text,
+            originalRecognizedText: text,
+            originalFileName: fileName,
+            audioURL: audioURL,
+            duration: duration,
+            analysis: .empty
+        )
+    }
+
     @Test("录音、识别、评分与 AI 建议串通完成")
     func recordsScoresAndStreamsAdvice() async {
         let recorder = MockAudioRecorder()
@@ -825,5 +851,362 @@ struct SpeakingAssessmentViewModelTests {
         #expect(viewModel.isSavedToMistakeBook)
         #expect(viewModel.errorMessage == nil)
         #expect(saver.savedSpeakingResults.count == 1)
+    }
+
+    @Test("保存自定义句后刷新并选中新句")
+    func handleCustomSampleSavedSelectsNewSample() throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: MockAudioRecorder(),
+            speechRecognizer: MockSpeechRecognizer(text: "Hello"),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+
+        let record = try addCustomSample(to: store, text: "New target.")
+        viewModel.handleCustomSampleSaved(record)
+
+        #expect(viewModel.samples.first?.customID == record.id)
+        #expect(viewModel.selectedSample.customID == record.id)
+        #expect(viewModel.selectedSample.text == "New target.")
+    }
+
+    @Test("统一目标句列表自定义在前、预置在后并带文件名与时长标签")
+    func customSamplesLoadOnTopAndDriveAssessment() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "Hello there.", duration: 2.0, fileName: "傲慢0.m4a")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let demo = MockDemoPlayer()
+        let recognizer = MockSpeechRecognizer(text: "Hello there.")
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: recognizer,
+            demonstrationPlayer: demo,
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+
+        #expect(viewModel.samples.first?.isCustom == true)
+        #expect(viewModel.samples.first?.customID == record.id)
+        #expect(viewModel.samples.first?.fileName == "傲慢0.m4a")
+        #expect(viewModel.samples.first?.duration == 2.0)
+        #expect(viewModel.samples.count == SpeakingSamples.all.count + 1)
+        #expect(Array(viewModel.samples.dropFirst().prefix(3)).map(\.fileName) == ["demo-01.m4a", "demo-02.m4a", "demo-03.m4a"])
+        #expect(viewModel.selectedSample.customID == record.id)
+        #expect(viewModel.selectedSample.text == "Hello there.")
+        #expect(viewModel.selectedSample.demoAudioURL() == store.audioURL(for: record))
+
+        viewModel.toggleDemonstration()
+        #expect(demo.lastAudioURL == store.audioURL(for: record))
+        #expect(demo.lastFallbackText == "Hello there.")
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(recognizer.lastTargetSentence == "Hello there.")
+        #expect(viewModel.assessment?.referenceText == "Hello there.")
+    }
+
+    @Test("历史记录缺少原始文件名时以未命名音频展示")
+    func legacyRecordWithoutOriginalFileNameFallsBackLabel() throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "Hello there.")
+        // 模拟旧 manifest：磁盘记录无 originalFileName
+        let legacyURL = root.appendingPathComponent("manifest.json")
+        let legacyRecord = CustomSpeakingSampleRecord(
+            id: record.id,
+            confirmedText: record.confirmedText,
+            originalRecognizedText: record.originalRecognizedText,
+            originalFileName: nil,
+            audioFileName: record.audioFileName,
+            duration: record.duration,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+            analysis: record.analysis,
+            evaluationHistory: record.evaluationHistory
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode([legacyRecord]).write(to: legacyURL)
+
+        let reloadedStore = CustomSampleStore(rootDirectory: root)
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: MockAudioRecorder(),
+            speechRecognizer: MockSpeechRecognizer(text: "Hello"),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: reloadedStore
+        )
+
+        #expect(viewModel.samples.count == SpeakingSamples.all.count + 1)
+        #expect(viewModel.samples.first?.customID == record.id)
+        #expect(viewModel.samples.first?.fileName == "未命名音频")
+    }
+
+    @Test("删除当前选中自定义句会停播清理并回退到列表第一项")
+    func deleteSelectedCustomSampleFallsBackToFirstListItem() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try addCustomSample(to: store, text: "Hello there.", fileName: "first.m4a")
+        let second = try addCustomSample(to: store, text: "Another sentence.", fileName: "second.m4a")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let demo = MockDemoPlayer()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
+            demonstrationPlayer: demo,
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+        let sample = try #require(viewModel.samples.first { $0.customID == first.id })
+        viewModel.selectSample(sample)
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+        viewModel.toggleDemonstration()
+        #expect(viewModel.isPlayingDemo)
+        let stopCallsBeforeDelete = demo.stopCallCount
+        let audioURL = store.audioURL(for: first)
+
+        viewModel.deleteCustomSample(id: first.id)
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.attempts.isEmpty)
+        #expect(viewModel.transcript.isEmpty)
+        #expect(!viewModel.isPlayingDemo)
+        #expect(demo.stopCallCount > stopCallsBeforeDelete)
+        #expect(viewModel.selectedSample.customID == second.id)
+        #expect(viewModel.samples.compactMap(\.customID) == [second.id])
+        #expect(viewModel.samples.count == SpeakingSamples.all.count + 1)
+        #expect(store.records.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: audioURL.path))
+
+        viewModel.deleteCustomSample(id: second.id)
+
+        #expect(viewModel.selectedSample == SpeakingSamples.all[0])
+        #expect(viewModel.samples.count == SpeakingSamples.all.count)
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.assessment == nil)
+    }
+
+    @Test("删除未选中的自定义句保留当前选择与评测结果")
+    func deleteNonSelectedCustomSampleKeepsState() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try addCustomSample(to: store, text: "Hello there.", fileName: "first.m4a")
+        let second = try addCustomSample(to: store, text: "Second sentence.", fileName: "second.m4a")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+        let sample = try #require(viewModel.samples.first { $0.customID == first.id })
+        viewModel.selectSample(sample)
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        viewModel.deleteCustomSample(id: second.id)
+
+        #expect(viewModel.selectedSample.customID == first.id)
+        #expect(viewModel.phase == .result)
+        #expect(viewModel.assessment != nil)
+        #expect(viewModel.samples.compactMap(\.customID) == [first.id])
+        #expect(store.records.map(\.id) == [first.id])
+    }
+
+    @Test("自定义句评测完成追加历史，新一轮重新追加")
+    func customSampleEvaluationHistoryAppendsPerRound() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "Hello there.")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(results: [
+                .success(SpeechTranscript(text: "Hello there.")),
+                .success(SpeechTranscript(text: "Hello there.")),
+            ]),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+        let sample = try #require(viewModel.samples.first { $0.customID == record.id })
+        viewModel.selectSample(sample)
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        var history = try #require(store.records.first?.evaluationHistory)
+        #expect(history.count == 1)
+        #expect(history[0].gradeTitle == viewModel.assessment?.grade?.title)
+        #expect(history[0].confirmedWordCount == 2)
+        #expect(history[0].referenceWordCount == 2)
+        #expect(history[0].isHumanAdjusted == false)
+        #expect(history[0].words.map(\.status) == [.correct, .correct])
+
+        viewModel.retryRecording()
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        history = try #require(store.records.first?.evaluationHistory)
+        #expect(history.count == 2)
+    }
+
+    @Test("人工改判更新同一条评测历史而不追加")
+    func overrideWordUpdatesLatestHistorySnapshot() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "I usually go to school by bike.")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(
+                text: "Are you kuru school by bike",
+                alternativeTexts: ["I usually go to school by bike."]
+            ),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+        let sample = try #require(viewModel.samples.first { $0.customID == record.id })
+        viewModel.selectSample(sample)
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        let before = try #require(store.records.first?.evaluationHistory)
+        #expect(before.count == 1)
+        #expect(before[0].isHumanAdjusted == false)
+        let unclearCountBefore = before[0].words.filter { $0.status == .unclear }.count
+        let unclearWord = try #require(viewModel.assessment?.words.first(where: { $0.isUnclear }))
+
+        viewModel.overrideWord(id: unclearWord.id, decision: .correct)
+
+        let after = try #require(store.records.first?.evaluationHistory)
+        #expect(after.count == 1)
+        #expect(after[0].id == before[0].id)
+        #expect(after[0].isHumanAdjusted == true)
+        #expect(after[0].words[unclearWord.id].status == .correct)
+        #expect(after[0].words.filter { $0.status == .unclear }.count == unclearCountBefore - 1)
+        #expect(after[0].gradeTitle == viewModel.assessment?.grade?.title)
+    }
+
+    @Test("未评分结果也会追加快照且等级为空")
+    func insufficientResultIsRecordedInHistory() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "Hello there.")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(
+                text: "Yellow bear",
+                alternativeTexts: ["Hello there."]
+            ),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+        let sample = try #require(viewModel.samples.first { $0.customID == record.id })
+        viewModel.selectSample(sample)
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.assessment?.isInsufficient == true)
+        let history = try #require(store.records.first?.evaluationHistory)
+        #expect(history.count == 1)
+        #expect(history[0].isInsufficient == true)
+        #expect(history[0].gradeTitle == nil)
+    }
+
+    @Test("评测历史达到上限后追加会丢弃最旧记录")
+    func evaluationHistoryRespectsLimitFromViewModel() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "Hello there.")
+        let oldDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let oldResult = SpeakingScorer.score(
+            reference: "Hello there.",
+            recognized: "Hello there.",
+            duration: 3
+        )
+        for _ in 0..<CustomSampleStore.maxEvaluationHistory {
+            try store.appendEvaluation(
+                sampleID: record.id,
+                snapshot: EvaluationSnapshot(date: oldDate, result: oldResult)
+            )
+        }
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+        let sample = try #require(viewModel.samples.first { $0.customID == record.id })
+        viewModel.selectSample(sample)
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        let history = try #require(store.records.first?.evaluationHistory)
+        #expect(history.count == CustomSampleStore.maxEvaluationHistory)
+        #expect(history.last?.date != oldDate)
+        #expect(history.first?.date == oldDate)
+    }
+
+    @Test("自定义句评测历史不自动写入错题本")
+    func customSampleHistoryDoesNotWriteMistakeBook() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "Hello there.")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let saver = MockMistakeBookSaver()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            mistakeBook: saver,
+            customStore: store
+        )
+        let sample = try #require(viewModel.samples.first { $0.customID == record.id })
+        viewModel.selectSample(sample)
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(store.records.first?.evaluationHistory.count == 1)
+        #expect(saver.callCount == 0)
+        #expect(saver.savedSpeakingResults.isEmpty)
+        #expect(!viewModel.isSavedToMistakeBook)
+
+        viewModel.saveToMistakeBook()
+
+        #expect(saver.savedSpeakingResults.count == 1)
+        #expect(saver.savedSpeakingResults.first?.referenceText == "Hello there.")
+        #expect(store.records.first?.evaluationHistory.count == 1)
     }
 }

@@ -18,7 +18,8 @@ final class SpeakingAssessmentViewModel {
         case fallback
     }
 
-    let samples: [SpeakingSample]
+    private let builtInSamples: [SpeakingSample]
+    private(set) var samples: [SpeakingSample]
     private(set) var selectedSample: SpeakingSample
     var phase: Phase = .ready
     var recordingDuration: TimeInterval = 0
@@ -42,6 +43,7 @@ final class SpeakingAssessmentViewModel {
     private let advisorProvider: () throws -> SpeakingAdvising
     private let qualityAnalyzer: @Sendable (URL) -> AudioQualityResult
     private let mistakeBook: (any MistakeBookSaving)?
+    let customStore: CustomSampleStoring?
     private let maxRecordingDuration: TimeInterval
     private let timerInterval: TimeInterval
 
@@ -49,6 +51,8 @@ final class SpeakingAssessmentViewModel {
     private var processingTask: Task<Void, Never>?
     private var adviceTask: Task<Void, Never>?
     private var recordingStartedAt: Date?
+    private var activeEvaluationSampleID: UUID?
+    private var activeEvaluationSnapshotID: UUID?
 
     init(
         samples: [SpeakingSample] = SpeakingSamples.all,
@@ -65,11 +69,14 @@ final class SpeakingAssessmentViewModel {
         qualityAnalyzer: @escaping @Sendable (URL) -> AudioQualityResult = {
             AudioQualityAnalyzer.analyze(url: $0)
         },
-        mistakeBook: (any MistakeBookSaving)? = nil
+        mistakeBook: (any MistakeBookSaving)? = nil,
+        customStore: CustomSampleStoring? = nil
     ) {
         let resolvedSamples = samples.isEmpty ? SpeakingSamples.all : samples
+        self.builtInSamples = resolvedSamples
         self.samples = resolvedSamples
         self.selectedSample = resolvedSamples[0]
+        self.customStore = customStore
         self.audioRecorder = audioRecorder ?? SystemAudioRecorder()
         self.speechRecognizer = speechRecognizer ?? SpeechFrameworkRecognizer()
         self.demonstrationPlayer = demonstrationPlayer ?? DemonstrationPlayer()
@@ -79,6 +86,10 @@ final class SpeakingAssessmentViewModel {
         self.advisorProvider = advisorProvider
         self.qualityAnalyzer = qualityAnalyzer
         self.mistakeBook = mistakeBook
+        reloadSamples()
+        if let first = self.samples.first {
+            selectedSample = first
+        }
     }
 
     var isRecording: Bool { phase == .recording }
@@ -88,6 +99,7 @@ final class SpeakingAssessmentViewModel {
     var hasUserAudio: Bool { userAudioURL != nil }
     var isPlayingUserAudio: Bool { userAudioPlayer.isPlaying }
     var canSaveToMistakeBook: Bool { assessment != nil && mistakeBook != nil }
+    var storageWarning: String? { customStore?.storageWarning }
 
     /// 首次结果含未确认词且尚未收敛：提示可重录整句（也可先看当前结果）
     var needsRetryPrompt: Bool {
@@ -107,6 +119,33 @@ final class SpeakingAssessmentViewModel {
         selectedSample = sample
         resetResult()
         phase = .ready
+    }
+
+    /// 上传确认保存后：刷新统一目标句列表并选中新保存的目标句
+    func handleCustomSampleSaved(_ record: CustomSpeakingSampleRecord) {
+        reloadSamples()
+        if let sample = samples.first(where: { $0.customID == record.id }) {
+            selectSample(sample)
+        }
+    }
+
+    /// 删除自定义目标句；若删除的是当前选中句，回退到统一目标句列表第一项并清理本页状态
+    func deleteCustomSample(id: UUID) {
+        guard let customStore else { return }
+        let wasSelected = selectedSample.customID == id
+        do {
+            try customStore.delete(id: id)
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "删除自定义目标句失败，请重试。"
+            return
+        }
+        if wasSelected {
+            cancelAll()
+            resetResult()
+            phase = .ready
+        }
+        reloadSamples()
+        errorMessage = nil
     }
 
     func toggleDemonstration() {
@@ -237,6 +276,7 @@ final class SpeakingAssessmentViewModel {
         }
         attempts = attempts.map { $0 == current ? updated : $0 }
         assessment = updated
+        recordEvaluationHistory(for: updated)
         startAdvice(for: updated)
     }
 
@@ -395,6 +435,7 @@ final class SpeakingAssessmentViewModel {
             self.transcript = finalResult.recognizedText
             assessment = finalResult
             phase = .result
+            recordEvaluationHistory(for: finalResult)
             startAdvice(for: finalResult)
         } catch is CancellationError {
             return
@@ -492,6 +533,53 @@ final class SpeakingAssessmentViewModel {
         attempts = []
         isConverged = false
         hasChosenCurrentResult = false
+        activeEvaluationSampleID = nil
+        activeEvaluationSnapshotID = nil
+    }
+
+    private func reloadSamples() {
+        guard let customStore else {
+            samples = builtInSamples
+            if !samples.contains(selectedSample), let first = samples.first {
+                selectedSample = first
+            }
+            return
+        }
+        let customSamples = customStore.availableRecords().map { record in
+            SpeakingSample(
+                customID: record.id,
+                text: record.confirmedText,
+                audioURL: customStore.audioURL(for: record),
+                fileName: record.displayFileName,
+                duration: record.duration
+            )
+        }
+        samples = customSamples + builtInSamples
+        if !samples.contains(selectedSample), let first = samples.first {
+            selectedSample = first
+        }
+    }
+
+    /// 为自定义目标句记录评测历史：同一轮内（收敛/改判）更新最近一条，新一轮追加
+    private func recordEvaluationHistory(for result: SpeakingAssessmentResult) {
+        guard let sampleID = selectedSample.customID, let customStore else { return }
+        let isSameRound = activeEvaluationSampleID == sampleID
+        let snapshot = EvaluationSnapshot(
+            id: isSameRound ? (activeEvaluationSnapshotID ?? UUID()) : UUID(),
+            date: Date(),
+            result: result
+        )
+        do {
+            if isSameRound {
+                try customStore.updateLatestEvaluation(sampleID: sampleID, snapshot: snapshot)
+            } else {
+                try customStore.appendEvaluation(sampleID: sampleID, snapshot: snapshot)
+            }
+            activeEvaluationSampleID = sampleID
+            activeEvaluationSnapshotID = snapshot.id
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "评测历史保存失败。"
+        }
     }
 
     private func resetResult() {

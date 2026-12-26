@@ -3,6 +3,10 @@
 // 注意：xcconfig 中 // 会被当作注释，URL 里的 // 需写成 /$()/
 LLM_BASE_URL = https:/$()/agi.tongji.edu.cn/v1
 LLM_MODEL = DeepSeek-V4.1-Flash
+// 大模型音频转写模型（如 whisper-1）；留空则不启用上传音频的大模型识别
+LLM_AUDIO_MODEL =Whisper
+// 音频转写接口地址；留空则回退为 {LLM_BASE_URL}/audio/transcriptions
+LLM_AUDIO_ENDPOINT = https:/$()/agi.tongji.edu.cn/nonstandard/asr/whisper
 LLM_API_KEY =
 
 #include? "Secrets.xcconfig"

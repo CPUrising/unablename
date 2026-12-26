@@ -3,12 +3,24 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct SpeakingAssessmentView: View {
+    private enum AudioImportTarget {
+        case assessmentReading
+        case demonstration
+    }
+
     @State private var viewModel: SpeakingAssessmentViewModel
+    @State private var importViewModel: CustomSampleImportViewModel
     @State private var isFileImporterPresented = false
+    @State private var importTarget: AudioImportTarget = .assessmentReading
+    @State private var isImportSheetPresented = false
+    @State private var shouldReselectAfterImport = false
+    @State private var pendingDeleteSample: SpeakingSample?
     @Environment(\.openURL) private var openURL
 
     init(mistakeBook: (any MistakeBookSaving)? = nil) {
-        _viewModel = State(initialValue: SpeakingAssessmentViewModel(mistakeBook: mistakeBook))
+        let store = CustomSampleStore()
+        _viewModel = State(initialValue: SpeakingAssessmentViewModel(mistakeBook: mistakeBook, customStore: store))
+        _importViewModel = State(initialValue: CustomSampleImportViewModel(store: store))
     }
 
     var body: some View {
@@ -17,13 +29,16 @@ struct SpeakingAssessmentView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    samplePicker
+                    targetSection
                     targetCard
-                    recordingSection
-                    fileImportSection
+                    assessmentSection
 
                     if let errorMessage = viewModel.errorMessage {
                         errorBanner(errorMessage)
+                    }
+
+                    if let warning = viewModel.storageWarning {
+                        storageWarningBanner(warning)
                     }
 
                     if let assessment = viewModel.assessment {
@@ -36,6 +51,7 @@ struct SpeakingAssessmentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onDisappear {
                 viewModel.cancelAll()
+                importViewModel.cancel()
             }
             .alert("需要权限", isPresented: $viewModel.isPermissionAlertPresented) {
                 Button("去设置") {
@@ -53,65 +69,168 @@ struct SpeakingAssessmentView: View {
                 switch result {
                 case .success(let urls):
                     guard let url = urls.first else { return }
-                    Task {
-                        await viewModel.importAudioFile(from: url)
+                    switch importTarget {
+                    case .assessmentReading:
+                        Task {
+                            await viewModel.importAudioFile(from: url)
+                        }
+                    case .demonstration:
+                        importViewModel.importAudio(from: url)
+                        isImportSheetPresented = true
                     }
                 case .failure(let error):
                     viewModel.handleFileImportFailure(error)
                 }
             }
+            .sheet(isPresented: $isImportSheetPresented, onDismiss: {
+                importViewModel.cancel()
+                if shouldReselectAfterImport {
+                    shouldReselectAfterImport = false
+                    presentImporter(.demonstration)
+                }
+            }) {
+                CustomSampleImportSheet(
+                    viewModel: importViewModel,
+                    onSaved: { record in
+                        viewModel.handleCustomSampleSaved(record)
+                    },
+                    onReselect: {
+                        shouldReselectAfterImport = true
+                        isImportSheetPresented = false
+                    }
+                )
+            }
+            .confirmationDialog(
+                "删除自定义目标句？",
+                isPresented: Binding(
+                    get: { pendingDeleteSample != nil },
+                    set: { if !$0 { pendingDeleteSample = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let sample = pendingDeleteSample, let id = sample.customID {
+                    Button("删除", role: .destructive) {
+                        viewModel.deleteCustomSample(id: id)
+                        pendingDeleteSample = nil
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    pendingDeleteSample = nil
+                }
+            } message: {
+                Text("删除后该音频与评测历史会一并移除，其他目标句不受影响。")
+            }
         }
     }
 
-    private var samplePicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("选择目标句")
-                .font(.headline)
+    private var targetSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("目标句（共 \(viewModel.samples.count) 条）")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    presentImporter(.demonstration)
+                } label: {
+                    Label("添加音频", systemImage: "plus.circle")
+                        .font(.footnote)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.phase == .recording || viewModel.phase == .processing)
+            }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(viewModel.samples) { sample in
-                        Button {
-                            viewModel.selectSample(sample)
-                        } label: {
-                            Text(sample.text)
-                                .font(.footnote)
-                                .multilineTextAlignment(.leading)
-                                .lineLimit(2)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .frame(width: 190, alignment: .leading)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(
-                                            sample == viewModel.selectedSample
-                                                ? Color.accentColor.opacity(0.15)
-                                                : Color.secondary.opacity(0.08)
-                                        )
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(
-                                            sample == viewModel.selectedSample ? Color.accentColor : Color.clear,
-                                            lineWidth: 1
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
+            Text("点选目标句后听示范或开始跟读评测；添加的示范音频会识别成英文，保存前可修改。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 8) {
+                ForEach(viewModel.samples) { sample in
+                    targetRow(sample)
                 }
             }
         }
     }
 
+    private func targetRow(_ sample: SpeakingSample) -> some View {
+        let isSelected = sample == viewModel.selectedSample
+        return HStack(alignment: .top, spacing: 10) {
+            Button {
+                viewModel.selectSample(sample)
+            } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                        .font(.body)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(sample.text)
+                            .font(.subheadline)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .lineLimit(2)
+                        audioMetaLabel(sample)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if sample.customID != nil {
+                Button(role: .destructive) {
+                    pendingDeleteSample = sample
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删除 \(sample.fileName)")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1)
+        )
+    }
+
+    private func audioMetaLabel(_ sample: SpeakingSample) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "doc.fill")
+            Text(sample.fileName)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let duration = sample.duration {
+                Text("· \(formattedDuration(duration))")
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+    }
+
+    private func formattedDuration(_ duration: TimeInterval) -> String {
+        String(format: "%.1f 秒", duration)
+    }
+
     private var targetCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("目标句")
+            Text("当前目标句")
                 .font(.headline)
 
             Text(viewModel.selectedSample.text)
                 .font(.title3)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            audioMetaLabel(viewModel.selectedSample)
 
             Button {
                 viewModel.toggleDemonstration()
@@ -127,6 +246,18 @@ struct SpeakingAssessmentView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var assessmentSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("跟读评测")
+                .font(.headline)
+            recordingSection
+            fileImportSection
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 
     @ViewBuilder
@@ -211,15 +342,15 @@ struct SpeakingAssessmentView: View {
     private var fileImportSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                isFileImporterPresented = true
+                presentImporter(.assessmentReading)
             } label: {
-                Label("选择录音文件", systemImage: "folder")
+                Label("选择我的朗读文件", systemImage: "folder")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .disabled(viewModel.phase == .recording || viewModel.phase == .processing)
 
-            Text("模拟器没有可用麦克风时，可选择一条英文朗读音频文件进行评测")
+            Text("用一段英文朗读音频代替录音参与本次评测，不会加入目标句")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -290,7 +421,7 @@ struct SpeakingAssessmentView: View {
                 .buttonStyle(.borderedProminent)
 
                 Button("重新选择文件") {
-                    isFileImporterPresented = true
+                    presentImporter(.assessmentReading)
                 }
                 .buttonStyle(.bordered)
 
@@ -321,7 +452,7 @@ struct SpeakingAssessmentView: View {
                 .buttonStyle(.bordered)
 
                 Button("重新选择文件") {
-                    isFileImporterPresented = true
+                    presentImporter(.assessmentReading)
                 }
                 .buttonStyle(.bordered)
             }
@@ -512,6 +643,20 @@ struct SpeakingAssessmentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func storageWarningBanner(_ message: String) -> some View {
+        Label(message, systemImage: "externaldrive.badge.exclamationmark")
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func presentImporter(_ target: AudioImportTarget) {
+        importTarget = target
+        isFileImporterPresented = true
     }
 
     private func openSettings() {

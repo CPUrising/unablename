@@ -1,14 +1,14 @@
 import AVFoundation
 import Foundation
 
-enum AudioQualityResult: Equatable, Sendable {
+enum AudioQualityResult: String, Equatable, Codable, Sendable {
     case acceptable
     case tooShort
     case tooQuiet
     case mostlySilent
 }
 
-struct AudioQualityMetrics: Equatable {
+struct AudioQualityMetrics: Equatable, Codable, Sendable {
     let duration: TimeInterval
     let rmsDBFS: Double
     let silenceRatio: Double
