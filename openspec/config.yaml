@@ -1,0 +1,67 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN. 所有产物用中文书写；结构标题与 SHALL/MUST 关键词保持英文。
+
+  ## 项目
+  期末课程项目（单人独立完成），iOS 原生应用，教育方向。
+  产品：小学 3-6 年级家长「英语作业辅导助手」（代号 EnglishCoach，暂定）。
+  目标用户：小学 3-6 年级学生家长。
+  核心痛点：1) 家长英语基础不自信、教不准；2) 陪读讲解易情绪内耗、缺可执行方法。
+
+  ## MVP 范围（仅 3 个核心功能，不扩张）
+  1) homework-explain 拍照讲题：拍照 -> Vision OCR -> 大模型分步讲解（可选语音朗读）
+  2) speaking-assessment 口语跟读评测：录音 -> Speech 识别 -> 文本对齐 + 流利度评分 -> 纠正建议
+  3) mistake-book 错题本与学习报告：SwiftData 存储 + Swift Charts 展示薄弱点
+
+  ## 技术栈与约束
+  - iOS 17.0+，Swift，SwiftUI，@Observable MVVM，SwiftData，XcodeGen（project.yml，禁止手改 .xcodeproj）
+  - 网络：URLSession + async/await；不引入第三方网络库
+  - 音频/图像：AVFoundation、Vision、Speech、Core Image
+  - 大模型 API Key 不入库（本地 Secrets.xcconfig），仓库只留 Secrets.example.xcconfig
+  - 必须在 iOS 真机可演示；样本数据放 Resources/
+  - 测试：Swift Testing / XCTest，覆盖评分算法与状态逻辑
+
+  ## 课程技术要求映射（至少 3 项，目标 4 项）
+  - b AI 功能：大模型 API（讲题、纠错建议）
+  - c 2 种以上传感器：Camera + Microphone
+  - d 多线程与网络编程：URLSession + async/await + Task 取消
+  - e 图像/音频能力：AVFoundation、Vision OCR、Speech、Core Image
+
+  ## 明确不做（Non-Goals）
+  - 不做 AR、visionOS、凑数的 2026 WWDC 特性
+  - 不做账号、云同步、多端
+  - 不做完整英语教学体系，只做"作业辅导"闭环
+  - 评分机制不依赖 SFTranscriptionSegment.confidence（不可靠），采用文本对齐（Levenshtein）+ 音频流利度
+
+  ## 常用命令
+  - xcodegen generate
+  - xcodebuild -project EnglishCoach.xcodeproj -scheme EnglishCoach -destination 'generic/platform=iOS' build
+  - openspec validate <change-id> --strict / openspec status --change <id>
+
+rules:
+  proposal:
+    - 必须写明 Intent、In Scope、Out of Scope
+    - 必须注明满足哪几项课程技术要求（b/c/d/e）
+    - 默认只对应一个能力，避免把 3 个 MVP 功能塞进同一个 change
+  specs:
+    - 每个 Requirement 至少一个 Scenario，使用 GIVEN / WHEN / THEN / AND
+    - 只写可观察行为，不写实现细节（实现放 design.md）
+  design:
+    - 必须列出涉及的系统框架与权限（Info.plist 项）
+    - 必须说明并发模型（@MainActor / Task）与失败兜底（如本地识别不可用时回退）
+    - 存在不确定性时记录为 Assumptions
+  tasks:
+    - 原子化、可验证，每条不超过 2 句话
+    - 必须包含对应单元测试/验证任务
+    - 任务按依赖顺序编号
+
+# Per-operation guidance (optional)
+operations:
+  apply:
+    guidance:
+      - 每完成一个任务立刻在 tasks.md 中勾选
+      - 改动后至少运行一次 xcodegen generate 与构建
+  archive:
+    guidance:
+      - 归档前确认所有 tasks 已完成且测试通过

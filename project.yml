@@ -1,0 +1,52 @@
+name: EnglishCoach
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+targets:
+  EnglishCoach:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Features
+      - path: Resources
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.englishcoach
+        PRODUCT_NAME: EnglishCoach
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+  EnglishCoachTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: EnglishCoach
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.englishcoach.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/EnglishCoach.app/EnglishCoach"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  EnglishCoach:
+    build:
+      targets:
+        EnglishCoach: all
+        EnglishCoachTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - EnglishCoachTests
