@@ -8,6 +8,9 @@ struct HomeworkExplainView: View {
     @State private var showingDetail = false
     @State private var choosingOriginal = false
     @State private var pendingDeletion: UUID?
+    @State private var query = HomeworkQuery()
+    @State private var scope = HomeworkScope.all
+    @State private var missingFolder = false
     @State private var filter: HomeworkKind?
     @State private var expanded: Set<HomeworkTimeline.Group> = []
     @State private var now = Date()
@@ -18,17 +21,28 @@ struct HomeworkExplainView: View {
     }
 
     var body: some View {
-        let timeline = HomeworkTimeline(entries: library.entries, filter: filter, expanded: expanded, now: now)
+        let scoped = library.entries.filter { scope.contains($0, in: folders.tree) }
+        let results = scoped.filter { query.matches($0, now: now) }
+        let timeline = HomeworkTimeline(entries: results, filter: filter, expanded: expanded, now: now)
         return NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CoachTheme.Space.medium) {
                     HomeworkImagePicker { image in
-                        viewModel.loadImage(image)
+                        viewModel.loadImage(image, folder: scope.id)
                         showingDetail = true
                     }
                     if let warning = library.warning { notice(warning) }
                     FolderManagerButton(request: $folderRequest)
-                    filterHeader(timeline)
+                    if folders.available { folderNavigation }
+                    if missingFolder { notice("文件夹已失效，已返回全部题目。") }
+                    if scope == .all && filter == nil && !query.active { recent }
+                    filterHeader(timeline, total: results.count)
+                    searchControls
+                    if scoped.isEmpty && !library.entries.isEmpty {
+                        Text("这里还没有题目，可以拍照或从相册添加。")
+                    } else if !scoped.isEmpty && timeline.sections.isEmpty {
+                        Text("没有符合条件的题目。")
+                    }
                     if library.entries.isEmpty && library.warning == nil {
                         CoachCard {
                             Text("拍照或从相册选题，开始讲解后就能在这里找到它。")
@@ -56,8 +70,11 @@ struct HomeworkExplainView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 now = .now
             }
-            .onChange(of: timeline.counts) { _, counts in
-                if let filter, counts[filter] == nil { self.filter = nil }
+            .onChange(of: folders.tree.folders) { _, items in
+                if let id = scope.id, items[id] == nil {
+                    scope = .all
+                    missingFolder = true
+                }
             }
             .sheet(item: $folderRequest) { FolderBrowser(request: $0) }
             .navigationDestination(isPresented: $showingDetail) { detail }
@@ -74,14 +91,14 @@ struct HomeworkExplainView: View {
         .tint(CoachTheme.accent)
     }
 
-    private func filterHeader(_ timeline: HomeworkTimeline) -> some View {
-        let count = filter.flatMap { timeline.counts[$0] } ?? library.entries.count
+    private func filterHeader(_ timeline: HomeworkTimeline, total: Int) -> some View {
+        let count = filter.map { timeline.counts[$0] ?? 0 } ?? total
         return HStack {
             Text("我的题目").font(CoachTheme.sectionTitle)
             Spacer()
             Menu {
                 Picker("筛选题型", selection: $filter) {
-                    Text("全部 · \(library.entries.count)").tag(nil as HomeworkKind?)
+                    Text("全部 · \(total)").tag(nil as HomeworkKind?)
                     ForEach(HomeworkKind.allCases, id: \.self) { kind in
                         if let number = timeline.counts[kind] {
                             Text("\(kind.rawValue) · \(number)").tag(Optional(kind))
@@ -267,6 +284,13 @@ struct HomeworkExplainView: View {
                                 }
                             }
                         }
+                        if folders.available {
+                            destinationMenu.disabled(vm.phase == .explaining)
+                            if let message = vm.placementError {
+                                notice(message)
+                                Button("重试归类") { vm.retryPlacement(in: library); revealSubmission() }
+                            }
+                        }
                         Label("核对题目", systemImage: "pencil.line").font(CoachTheme.action)
                         TextEditor(text: $vm.questionText)
                             .font(.body)
@@ -291,10 +315,7 @@ struct HomeworkExplainView: View {
                             }
                             CoachButton(title: vm.generationTitle) {
                                 vm.startExplanation(in: library)
-                                if vm.saveWarning == nil {
-                                    now = .now
-                                    if let filter, vm.displayedKind != filter { self.filter = nil }
-                                }
+                                if vm.saveWarning == nil { revealSubmission() }
                             }
                             .disabled(!vm.canStartExplanation)
                             .opacity(vm.canStartExplanation ? 1 : 0.55)
@@ -308,6 +329,7 @@ struct HomeworkExplainView: View {
                 if vm.pendingVersion != nil {
                     CoachButton(title: "讲解未保存，重试本地保存", emphasis: .secondary) {
                         vm.retryVersion(in: library)
+                        if vm.pendingVersion == nil { revealSubmission() }
                     }
                 }
                 if vm.pendingHistoryID != nil {
@@ -354,5 +376,124 @@ struct HomeworkExplainView: View {
         .navigationTitle("分步讲解")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { vm.cancelAll() }
+    }
+}
+
+private extension HomeworkExplainView {
+    func revealSubmission() {
+        now = .now
+        guard let row = library.entries.first(where: { $0.id == viewModel.entryID }) else { return }
+        if !scope.contains(row, in: folders.tree) || !query.matches(row, now: now)
+            || (filter != nil && filter != row.kind) {
+            scope = .all
+            query = HomeworkQuery()
+            filter = nil
+        }
+    }
+
+    var destinationMenu: some View {
+        let tree = folders.tree
+        let current = viewModel.entryID.flatMap { tree.assignments[.homework($0)] }
+        let target = viewModel.destination
+        let id = target == .automatic(nil) ? current : target.id
+        let path = tree.path(to: id).map(\.name).joined(separator: " / ")
+        let options = tree.folders.values.map { folder in
+            (id: folder.id, path: tree.path(to: folder.id).map(\.name).joined(separator: " / "))
+        }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        return Menu {
+            Button("未归类") { viewModel.destination = .chosen(nil) }
+            ForEach(options, id: \.id) { item in
+                Button(item.path) { viewModel.destination = .chosen(item.id) }
+            }
+        } label: {
+            Label("讲解后归入 · \(path.isEmpty ? "未归类" : path)", systemImage: "folder")
+                .frame(minHeight: 44)
+        }
+    }
+
+    var searchControls: some View {
+        VStack(alignment: .leading) {
+            TextField("搜索题干", text: $query.text)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+            HStack {
+                Menu {
+                    Picker("日期", selection: $query.period) {
+                        ForEach(HomeworkQuery.Period.allCases, id: \.self) { period in
+                            Text(period.rawValue).tag(period)
+                        }
+                    }
+                } label: {
+                    Label(query.period.rawValue, systemImage: "calendar").frame(minHeight: 44)
+                }
+                Spacer()
+                if query.active || filter != nil {
+                    Button("清空筛选") { query = HomeworkQuery(); filter = nil }
+                        .frame(minHeight: 44)
+                }
+            }
+            if query.period == .range {
+                DatePicker("开始", selection: $query.start, in: ...query.end, displayedComponents: .date)
+                DatePicker("结束", selection: $query.end, in: query.start..., displayedComponents: .date)
+            }
+        }
+    }
+
+    var folderNavigation: some View {
+        let tree = folders.tree
+        let path = tree.path(to: scope.id)
+        return VStack(alignment: .leading) {
+            if scope != .all {
+                Button {
+                    scope = path.last?.parent.map(HomeworkScope.folder) ?? .all
+                } label: {
+                    Label(scope == .unfiled ? "未归类" : path.map(\.name).joined(separator: " / "),
+                          systemImage: "chevron.left").frame(minHeight: 44)
+                }
+            }
+            if scope != .unfiled {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        if scope == .all { folderLink("未归类", .unfiled) }
+                        ForEach(tree.children(of: scope.id)) { folder in
+                            folderLink(folder.name, .folder(folder.id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func folderLink(_ name: String, _ target: HomeworkScope) -> some View {
+        let count = library.entries.filter { target.contains($0, in: folders.tree) }.count
+        return Button {
+            scope = target
+            missingFolder = false
+        } label: {
+            Label("\(name) · \(count)", systemImage: "folder")
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .background(CoachTheme.surface, in: Capsule())
+        }
+    }
+
+    @ViewBuilder var recent: some View {
+        let rows = HomeworkScope.recent(library.entries)
+        if !rows.isEmpty {
+            Text("最近练习").font(CoachTheme.sectionTitle)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(rows, id: \.id) { row in
+                        Button {
+                            viewModel.open(row)
+                            showingDetail = true
+                        } label: {
+                            Text(row.question).lineLimit(2).multilineTextAlignment(.leading)
+                                .frame(width: 160, alignment: .leading).padding(12)
+                                .background(CoachTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

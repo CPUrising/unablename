@@ -22,7 +22,17 @@ final class HomeworkExplainViewModel {
             needsNewExplanation = true
         }
     }
-    private var entryID: UUID?
+    private(set) var entryID: UUID?
+    var destination = HomeworkDestination.automatic(nil)
+    private(set) var placementError: String?
+
+    func retryPlacement(in library: HomeworkLibrary) {
+        guard let entryID, placementError != nil else { return }
+        library.place(entryID, in: destination.id)
+        placementError = library.placementError
+        if placementError == nil { destination = .automatic(nil) }
+    }
+
     private(set) var versions: [ExplanationVersion] = []
     private(set) var pendingVersion: ExplanationVersion?
     private var pendingEntryID: UUID?
@@ -152,6 +162,8 @@ final class HomeworkExplainViewModel {
     }
 
     func open(_ entry: HomeworkEntry) {
+        destination = .automatic(nil)
+        placementError = nil
         if let sampleID = entry.sampleID,
            let sample = HomeworkSamples.all.first(where: { $0.id == sampleID }),
            let image = HomeworkSamples.image(for: sample) {
@@ -173,7 +185,9 @@ final class HomeworkExplainViewModel {
         if entry.sampleID != nil && selectedImage == nil { errorMessage = "图片无法打开，请手动输入题目。" }
     }
 
-    func loadImage(_ image: UIImage, entryID: UUID? = nil) {
+    func loadImage(_ image: UIImage, entryID: UUID? = nil, folder: UUID? = nil) {
+        destination = .automatic(folder)
+        placementError = nil
         self.entryID = entryID
         versions = []
         priorManualKind = nil
@@ -220,12 +234,15 @@ final class HomeworkExplainViewModel {
     }
 
     private func submitQuestion(in library: HomeworkLibrary) -> UUID? {
-        guard let id = library.submit(trimmedQuestionText, editing: entryID, choice: choice, usingImage: includeImage),
+        guard let id = library.submit(trimmedQuestionText, editing: entryID, choice: choice, usingImage: includeImage, destination: destination),
               let row = library.entries.first(where: { $0.id == id }) else {
             saveWarning = "题目未保存到本机，本次仍可讲解。"
             return nil
         }
         entryID = id
+        placementError = library.placementError
+        if placementError == nil { destination = .automatic(nil) }
+        else { destination = .chosen(destination.id) }
         priorManualKind = row.manualKind
         choice = .unchanged
         saveWarning = nil

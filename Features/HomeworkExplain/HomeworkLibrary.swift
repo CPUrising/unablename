@@ -163,8 +163,22 @@ final class HomeworkLibrary {
         case manual(HomeworkKind)
     }
 
+    private(set) var placementError: String?
+
+    func place(_ id: UUID, in folder: UUID?) {
+        do {
+            guard let folders else { throw FolderIssue.unavailable }
+            try folders.update { try $0.assign(.homework(id), to: folder) }
+            placementError = nil
+        } catch {
+            placementError = error.localizedDescription
+        }
+    }
+
     @discardableResult
-    func submit(_ text: String, editing id: UUID? = nil, choice: Choice = .unchanged, usingImage: Bool = false) -> UUID? {
+    func submit(_ text: String, editing id: UUID? = nil, choice: Choice = .unchanged, usingImage: Bool = false,
+                destination: HomeworkDestination = .automatic(nil)) -> UUID? {
+        placementError = nil
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let context, !question.isEmpty else { return nil }
         let original = entries.first { $0.id == id }
@@ -200,6 +214,9 @@ final class HomeworkLibrary {
         entries = [entry] + remaining
         if let id, original != nil, id != entry.id {
             folders?.synchronize { $0.mergeHomework(from: id, into: entry.id) }
+        }
+        if destination.applies(toNewEntry: original == nil && match == nil) {
+            place(entry.id, in: destination.id)
         }
         return entry.id
     }
