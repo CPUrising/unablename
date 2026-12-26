@@ -33,6 +33,7 @@ final class SpeakingAssessmentViewModel {
     private(set) var attempts: [SpeakingAssessmentResult] = []
     private(set) var isConverged = false
     private(set) var hasChosenCurrentResult = false
+    private(set) var isSavedToMistakeBook = false
 
     let demonstrationPlayer: DemonstrationPlaying
     private let userAudioPlayer: UserAudioPlaying
@@ -40,6 +41,7 @@ final class SpeakingAssessmentViewModel {
     private let speechRecognizer: SpeechRecognizing
     private let advisorProvider: () throws -> SpeakingAdvising
     private let qualityAnalyzer: @Sendable (URL) -> AudioQualityResult
+    private let mistakeBook: (any MistakeBookSaving)?
     private let maxRecordingDuration: TimeInterval
     private let timerInterval: TimeInterval
 
@@ -62,7 +64,8 @@ final class SpeakingAssessmentViewModel {
         },
         qualityAnalyzer: @escaping @Sendable (URL) -> AudioQualityResult = {
             AudioQualityAnalyzer.analyze(url: $0)
-        }
+        },
+        mistakeBook: (any MistakeBookSaving)? = nil
     ) {
         let resolvedSamples = samples.isEmpty ? SpeakingSamples.all : samples
         self.samples = resolvedSamples
@@ -75,6 +78,7 @@ final class SpeakingAssessmentViewModel {
         self.timerInterval = timerInterval
         self.advisorProvider = advisorProvider
         self.qualityAnalyzer = qualityAnalyzer
+        self.mistakeBook = mistakeBook
     }
 
     var isRecording: Bool { phase == .recording }
@@ -83,6 +87,7 @@ final class SpeakingAssessmentViewModel {
     var hasResult: Bool { assessment != nil }
     var hasUserAudio: Bool { userAudioURL != nil }
     var isPlayingUserAudio: Bool { userAudioPlayer.isPlaying }
+    var canSaveToMistakeBook: Bool { assessment != nil && mistakeBook != nil }
 
     /// 首次结果含未确认词且尚未收敛：提示可重录整句（也可先看当前结果）
     var needsRetryPrompt: Bool {
@@ -233,6 +238,18 @@ final class SpeakingAssessmentViewModel {
         attempts = attempts.map { $0 == current ? updated : $0 }
         assessment = updated
         startAdvice(for: updated)
+    }
+
+    /// 把当前评测结果加入错题本；成功后再点击不会重复保存
+    func saveToMistakeBook() {
+        guard let assessment, !isSavedToMistakeBook, let mistakeBook else { return }
+        do {
+            try mistakeBook.saveSpeakingResult(assessment)
+            isSavedToMistakeBook = true
+            errorMessage = nil
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "保存到错题本失败，请重试。"
+        }
     }
 
     func cancelAll() {
@@ -485,5 +502,6 @@ final class SpeakingAssessmentViewModel {
         errorMessage = nil
         recordingDuration = 0
         recordingStartedAt = nil
+        isSavedToMistakeBook = false
     }
 }

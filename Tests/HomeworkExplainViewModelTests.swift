@@ -224,4 +224,69 @@ struct HomeworkExplainViewModelTests {
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(viewModel.explanation == "部分内容")
     }
+
+    @Test("生成讲解后可加入错题本并防重复")
+    func savesToMistakeBookOnce() async {
+        let stream = AsyncThrowingStream<String, Error> { continuation in
+            continuation.yield("讲解内容")
+            continuation.finish()
+        }
+        let saver = MockMistakeBookSaver()
+        let viewModel = HomeworkExplainViewModel(
+            textRecognizer: StubRecognizer(result: .success("She goes to school.")),
+            llmProvider: { StubLLMClient(stream: stream) },
+            mistakeBook: saver
+        )
+
+        viewModel.loadImage(makeImage())
+        await waitUntil { viewModel.phase == .editing }
+        #expect(!viewModel.canSaveToMistakeBook)
+
+        viewModel.startExplanation()
+        await waitUntil { viewModel.phase == .finished }
+
+        #expect(viewModel.canSaveToMistakeBook)
+        viewModel.saveToMistakeBook()
+        #expect(viewModel.isSavedToMistakeBook)
+        #expect(saver.savedHomework.count == 1)
+        #expect(saver.savedHomework.first?.question == "She goes to school.")
+        #expect(saver.savedHomework.first?.explanation == "讲解内容")
+
+        viewModel.saveToMistakeBook()
+        #expect(saver.savedHomework.count == 1)
+
+        viewModel.startExplanation()
+        #expect(!viewModel.isSavedToMistakeBook)
+    }
+
+    @Test("加入错题本失败时提示且不标记已保存")
+    func saveToMistakeBookFailureShowsError() async {
+        let stream = AsyncThrowingStream<String, Error> { continuation in
+            continuation.yield("讲解内容")
+            continuation.finish()
+        }
+        let saver = MockMistakeBookSaver()
+        saver.error = MistakeBookError.saveFailed
+        let viewModel = HomeworkExplainViewModel(
+            textRecognizer: StubRecognizer(result: .success("She goes to school.")),
+            llmProvider: { StubLLMClient(stream: stream) },
+            mistakeBook: saver
+        )
+
+        viewModel.loadImage(makeImage())
+        await waitUntil { viewModel.phase == .editing }
+        viewModel.startExplanation()
+        await waitUntil { viewModel.phase == .finished }
+
+        viewModel.saveToMistakeBook()
+        #expect(!viewModel.isSavedToMistakeBook)
+        #expect(viewModel.errorMessage?.contains("保存到错题本失败") == true)
+        #expect(saver.savedHomework.isEmpty)
+
+        saver.error = nil
+        viewModel.saveToMistakeBook()
+        #expect(viewModel.isSavedToMistakeBook)
+        #expect(viewModel.errorMessage == nil)
+        #expect(saver.savedHomework.count == 1)
+    }
 }

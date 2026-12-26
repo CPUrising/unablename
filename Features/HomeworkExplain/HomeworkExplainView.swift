@@ -1,7 +1,11 @@
 import SwiftUI
 
 struct HomeworkExplainView: View {
-    @State private var viewModel = HomeworkExplainViewModel()
+    @State private var viewModel: HomeworkExplainViewModel
+
+    init(mistakeBook: (any MistakeBookSaving)? = nil) {
+        _viewModel = State(initialValue: HomeworkExplainViewModel(mistakeBook: mistakeBook))
+    }
 
     var body: some View {
         @Bindable var viewModel = viewModel
@@ -89,19 +93,36 @@ struct HomeworkExplainView: View {
                         }
 
                         if viewModel.phase == .finished {
-                            Button {
-                                if viewModel.speaker.isSpeaking {
-                                    viewModel.stopSpeaking()
-                                } else {
-                                    viewModel.speakExplanation()
+                            HStack(spacing: 10) {
+                                Button {
+                                    if viewModel.speaker.isSpeaking {
+                                        viewModel.stopSpeaking()
+                                    } else {
+                                        viewModel.speakExplanation()
+                                    }
+                                } label: {
+                                    Label(
+                                        viewModel.speaker.isSpeaking ? "停止朗读" : "朗读讲解",
+                                        systemImage: viewModel.speaker.isSpeaking ? "stop.circle" : "speaker.wave.2"
+                                    )
                                 }
-                            } label: {
-                                Label(
-                                    viewModel.speaker.isSpeaking ? "停止朗读" : "朗读讲解",
-                                    systemImage: viewModel.speaker.isSpeaking ? "stop.circle" : "speaker.wave.2"
-                                )
+                                .buttonStyle(.bordered)
+
+                                if viewModel.canSaveToMistakeBook {
+                                    Button {
+                                        viewModel.saveToMistakeBook()
+                                    } label: {
+                                        Label(
+                                            viewModel.isSavedToMistakeBook ? "已加入错题本" : "加入错题本",
+                                            systemImage: viewModel.isSavedToMistakeBook
+                                                ? "checkmark.circle.fill"
+                                                : "tray.and.arrow.down"
+                                        )
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .disabled(viewModel.isSavedToMistakeBook)
+                                }
                             }
-                            .buttonStyle(.bordered)
                         }
                     }
                 }

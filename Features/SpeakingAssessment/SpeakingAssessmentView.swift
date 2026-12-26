@@ -3,9 +3,13 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct SpeakingAssessmentView: View {
-    @State private var viewModel = SpeakingAssessmentViewModel()
+    @State private var viewModel: SpeakingAssessmentViewModel
     @State private var isFileImporterPresented = false
     @Environment(\.openURL) private var openURL
+
+    init(mistakeBook: (any MistakeBookSaving)? = nil) {
+        _viewModel = State(initialValue: SpeakingAssessmentViewModel(mistakeBook: mistakeBook))
+    }
 
     var body: some View {
         @Bindable var viewModel = viewModel
@@ -234,6 +238,19 @@ struct SpeakingAssessmentView: View {
                 insufficientSection(result)
             } else {
                 headlineSection(result)
+            }
+
+            if viewModel.canSaveToMistakeBook {
+                Button {
+                    viewModel.saveToMistakeBook()
+                } label: {
+                    Label(
+                        viewModel.isSavedToMistakeBook ? "已加入错题本" : "加入错题本",
+                        systemImage: viewModel.isSavedToMistakeBook ? "checkmark.circle.fill" : "tray.and.arrow.down"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.isSavedToMistakeBook)
             }
 
             if !viewModel.transcript.isEmpty {

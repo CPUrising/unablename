@@ -763,4 +763,67 @@ struct SpeakingAssessmentViewModelTests {
         #expect(advisor.callCount == 2)
         #expect(viewModel.advice == "建议 2")
     }
+
+    @Test("加入错题本成功后防重复保存并在新尝试时复位")
+    func savesToMistakeBookOnceAndResetsOnNewAttempt() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let saver = MockMistakeBookSaver()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            mistakeBook: saver
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.canSaveToMistakeBook)
+        #expect(!viewModel.isSavedToMistakeBook)
+
+        viewModel.saveToMistakeBook()
+        #expect(viewModel.isSavedToMistakeBook)
+        #expect(saver.savedSpeakingResults.count == 1)
+        #expect(saver.savedSpeakingResults.first?.referenceText == viewModel.selectedSample.text)
+
+        viewModel.saveToMistakeBook()
+        #expect(saver.savedSpeakingResults.count == 1)
+
+        viewModel.retryRecording()
+        #expect(!viewModel.isSavedToMistakeBook)
+        #expect(!viewModel.canSaveToMistakeBook)
+    }
+
+    @Test("加入错题本失败时提示且可重试")
+    func saveToMistakeBookFailureShowsErrorAndAllowsRetry() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let saver = MockMistakeBookSaver()
+        saver.error = MistakeBookError.saveFailed
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            mistakeBook: saver
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        viewModel.saveToMistakeBook()
+        #expect(!viewModel.isSavedToMistakeBook)
+        #expect(viewModel.errorMessage?.contains("保存到错题本失败") == true)
+        #expect(saver.savedSpeakingResults.isEmpty)
+
+        saver.error = nil
+        viewModel.saveToMistakeBook()
+        #expect(viewModel.isSavedToMistakeBook)
+        #expect(viewModel.errorMessage == nil)
+        #expect(saver.savedSpeakingResults.count == 1)
+    }
 }

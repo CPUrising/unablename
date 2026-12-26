@@ -19,9 +19,11 @@ final class HomeworkExplainViewModel {
     var errorMessage: String?
 
     let speaker = ExplanationSpeaker()
+    private(set) var isSavedToMistakeBook = false
 
     private let textRecognizer: TextRecognizing
     private let llmProvider: () throws -> LLMStreaming
+    private let mistakeBook: (any MistakeBookSaving)?
     private var recognizeTask: Task<Void, Never>?
     private var explainTask: Task<Void, Never>?
 
@@ -30,10 +32,12 @@ final class HomeworkExplainViewModel {
         llmProvider: @escaping () throws -> LLMStreaming = {
             let configuration = try LLMConfiguration.loadFromBundle()
             return OpenAICompatibleLLMClient(configuration: configuration)
-        }
+        },
+        mistakeBook: (any MistakeBookSaving)? = nil
     ) {
         self.textRecognizer = textRecognizer
         self.llmProvider = llmProvider
+        self.mistakeBook = mistakeBook
     }
 
     var trimmedQuestionText: String {
@@ -42,6 +46,11 @@ final class HomeworkExplainViewModel {
 
     var canStartExplanation: Bool {
         (phase == .editing || phase == .finished) && !trimmedQuestionText.isEmpty
+    }
+
+    var canSaveToMistakeBook: Bool {
+        guard mistakeBook != nil, phase == .finished, !trimmedQuestionText.isEmpty else { return false }
+        return !explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func loadImage(_ image: UIImage) {
@@ -53,6 +62,7 @@ final class HomeworkExplainViewModel {
         questionText = ""
         explanation = ""
         errorMessage = nil
+        isSavedToMistakeBook = false
         phase = .recognizing
 
         recognizeTask = Task { [weak self] in
@@ -108,6 +118,7 @@ final class HomeworkExplainViewModel {
         speaker.stop()
         explanation = ""
         errorMessage = nil
+        isSavedToMistakeBook = false
         phase = .explaining
 
         explainTask = Task { [weak self] in
@@ -144,6 +155,26 @@ final class HomeworkExplainViewModel {
 
     func stopSpeaking() {
         speaker.stop()
+    }
+
+    /// 把当前题目与讲解加入错题本；成功后再点击不会重复保存
+    func saveToMistakeBook() {
+        let question = trimmedQuestionText
+        let explanationText = explanation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isSavedToMistakeBook,
+              let mistakeBook,
+              phase == .finished,
+              !question.isEmpty,
+              !explanationText.isEmpty else {
+            return
+        }
+        do {
+            try mistakeBook.saveHomeworkResult(question: question, explanation: explanationText)
+            isSavedToMistakeBook = true
+            errorMessage = nil
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "保存到错题本失败，请重试。"
+        }
     }
 
     func cancelAll() {
