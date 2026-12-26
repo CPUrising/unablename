@@ -5,61 +5,92 @@ struct MistakeBookView: View {
     private static let maxChartWords = 8
 
     @Environment(MistakeBookStore.self) private var store
-    @State private var infoMessage: String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var demo: MistakeBookStore?
+    @State private var presentingDemo = false
+    var history: LearningHistory? = nil
+    var infoMessage: String? = nil
     @State private var errorMessage: String?
+
+    @State private var showingReport = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if let warning = store.storageWarning {
-                        banner(warning, systemImage: "exclamationmark.triangle.fill", color: .orange)
+            VStack(spacing: 0) {
+                Picker("错题本栏目", selection: $showingReport) {
+                    Text("错题记录").tag(false)
+                    Text("学习报告").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if let warning = store.storageWarning {
+                            banner(warning, systemImage: "exclamationmark.triangle.fill", color: CoachTheme.attention)
+                        }
+                        if let errorMessage {
+                            banner(errorMessage, systemImage: "exclamationmark.triangle.fill", color: CoachTheme.attention)
+                        }
+                        if let infoMessage {
+                            banner(infoMessage, systemImage: "info.circle", color: CoachTheme.accent)
+                        }
+                        if showingReport {
+                            reportSection
+                        } else if store.records.isEmpty {
+                            emptyState
+                        } else {
+                            dueReviewSection
+                            recordsSection
+                        }
                     }
-                    if let errorMessage {
-                        banner(errorMessage, systemImage: "exclamationmark.triangle.fill", color: .orange)
-                    }
-                    if let infoMessage {
-                        banner(infoMessage, systemImage: "info.circle", color: .blue)
-                    }
-
-                    if store.records.isEmpty {
-                        emptyState
-                    } else {
-                        dueReviewSection
-                        reportSection
-                        recordsSection
+                    .padding()
+                }
+                .id(showingReport)
+            }
+            .background(CoachTheme.canvas)
+            .tint(CoachTheme.accent)
+            .navigationTitle(store.isDemo ? "演示错题本" : "错题本")
+            .toolbar {
+                if store.isDemo {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("退出演示") { dismiss() }
                     }
                 }
-                .padding()
             }
-            .navigationTitle("错题本")
+            .sheet(isPresented: $presentingDemo) {
+                if let demo {
+                    MistakeBookView(infoMessage: demoMessage).environment(demo)
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
         }
     }
 
+    @State private var demoMessage: String?
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("还没有错题记录", systemImage: "book")
-                .font(.headline)
-            Text("在「口语跟读」的评测结果或「拍照讲题」的讲解结果里点「加入错题本」，就能在这里看到薄弱词、学习报告和今日待复习。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Button {
-                loadSamples()
-            } label: {
-                Label("载入示例数据", systemImage: "tray.and.arrow.down")
+            Label("还没有错题记录", systemImage: "book").font(.headline)
+            if store.isDemo {
+                Text("可以退出演示后重新载入。")
+            } else {
+                Text("在跟读结果或讲题页面点「加入错题本」，就能在这里复习。")
+                    .foregroundStyle(CoachTheme.muted)
+                CoachButton(title: "载入示例数据", emphasis: .secondary) { loadSamples() }
+                Text("演示记录单独展示，不影响你的报告。").font(.footnote)
             }
-            .buttonStyle(.borderedProminent)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .background(CoachTheme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var dueReviewSection: some View {
         let dueItems = store.dueReviewItems()
         return VStack(alignment: .leading, spacing: 10) {
-            Text("今日待复习")
+            Label("今日待复习 · \(dueItems.count) 个词", systemImage: "calendar")
+                .foregroundStyle(CoachTheme.positive)
                 .font(.headline)
             if dueItems.isEmpty {
                 Text("今天没有到期的复习。")
@@ -73,59 +104,91 @@ struct MistakeBookView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .background(CoachTheme.mint, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func dueReviewRow(_ item: ReviewItem) -> some View {
         let count = store.weakWords.first { $0.word.lowercased() == item.wordKey }?.count ?? 0
-        let sentences = store.targetSentences(for: item.displayWord)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(item.displayWord)
-                    .font(.body.weight(.semibold))
-                if count > 0 {
-                    Text("出现 \(count) 次")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(store.targetSentences(for: item.displayWord), id: \.self) { sentence in
+                    Text(sentence).fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-                Button("已复习") {
-                    perform { try store.markReviewed(item) }
+                layout {
+                    Button("已复习") { perform { try store.markReviewed(item) } }
+                        .buttonStyle(.borderedProminent)
+                    Button("已掌握") { perform { try store.markMastered(item) } }
+                        .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                Button("已掌握") {
-                    perform { try store.markMastered(item) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
-            if !sentences.isEmpty {
-                Text("所属目标句：\(sentences.joined(separator: " / "))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8)
+        } label: {
+            Text("\(item.displayWord) · 出现 \(count) 次")
+                .font(.headline)
+                .foregroundStyle(CoachTheme.ink)
         }
-        .padding(10)
-        .background(Color.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .padding(12)
+        .background(CoachTheme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var reportSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("学习报告")
-                .font(.headline)
-            weakWordsBlock
-            observationsBlock
-            trendBlock
+        let report = history?.report ?? SavedLearningSummary(records: store.records)
+        return Group {
+            CoachCard {
+                if let warning = history?.warning ?? history?.samples.storageWarning {
+                    Text(warning).foregroundStyle(CoachTheme.attention)
+                }
+                Label("学习记录", systemImage: "bookmark.fill").font(.headline)
+                Text("讲题 \(report.homeworkCount) 次 · 跟读 \(report.speakingCount) 次")
+                    .font(.title3.bold())
+                Text(store.isDemo ? "这里只展示演示数据。" : "完成讲题或跟读评测后自动更新，无需加入错题本。")
+                    .font(.footnote).foregroundStyle(CoachTheme.muted)
+                if !store.isDemo {
+                    Text("包含自定义句保留的历史，每句最近 50 次。内置句和讲题从本次升级开始统计。")
+                        .font(.footnote).foregroundStyle(CoachTheme.muted)
+                }
+                if report.speakingCount == 0 {
+                    Text("还没有完成跟读评测。")
+                }
+            }
+            if let suggestion = report.suggestion {
+                CoachCard {
+                    Label("陪练建议", systemImage: "bubble.left.and.bubble.right")
+                        .font(.headline).foregroundStyle(CoachTheme.accent)
+                    Text(suggestion)
+                }
+            }
+            if report.speakingCount > 0 {
+                CoachCard {
+                    weakWordsBlock(report.weakWords)
+                    observationsBlock(report.observations)
+                }
+                CoachCard {
+                    trendBlock(report.points)
+                    Divider()
+                    NavigationLink {
+                        ReadingHistoryView(entries: report.entries)
+                    } label: {
+                        HStack {
+                            Text("查看全部跟读记录").font(.headline)
+                            Spacer()
+                            Text("\(report.speakingCount) 次")
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        }
+                        .foregroundStyle(CoachTheme.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    @ViewBuilder
-    private var weakWordsBlock: some View {
-        let weakWords = store.weakWords
+    private func weakWordsBlock(_ weakWords: [WeakWordStat]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("薄弱词分布")
                 .font(.subheadline)
@@ -139,15 +202,19 @@ struct MistakeBookView: View {
                         x: .value("次数", stat.count),
                         y: .value("词", stat.word)
                     )
-                    .foregroundStyle(Color.orange.gradient)
+                    .foregroundStyle(CoachTheme.attention.gradient)
                 }
                 .chartXAxis {
                     AxisMarks(position: .bottom, values: .automatic(desiredCount: 4))
                 }
                 .frame(height: CGFloat(min(weakWords.count, Self.maxChartWords)) * 30 + 40)
+                Text("读错或漏读的出现次数，同一句中重复出现会分别计数。")
+                    .font(.footnote).foregroundStyle(CoachTheme.muted)
+                Text(weakWords.prefix(Self.maxChartWords).map { "\($0.word) \($0.count) 次" }.joined(separator: " · "))
+                    .font(.footnote)
                 if weakWords.count > Self.maxChartWords {
                     Text("仅展示出现次数最多的 \(Self.maxChartWords) 个词")
-                        .font(.caption2)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -155,8 +222,7 @@ struct MistakeBookView: View {
     }
 
     @ViewBuilder
-    private var observationsBlock: some View {
-        let observations = store.observations
+    private func observationsBlock(_ observations: [WeakWordStat]) -> some View {
         if !observations.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("待观察（没听清，本次未评，不计入薄弱点）")
@@ -164,37 +230,41 @@ struct MistakeBookView: View {
                 ForEach(observations) { stat in
                     Text("? \(stat.word) · 出现 \(stat.count) 次")
                         .font(.footnote)
-                        .foregroundStyle(.purple)
+                        .foregroundStyle(CoachTheme.muted)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private var trendBlock: some View {
-        let points = store.trendPoints
+    private func trendBlock(_ points: [SavedLearningSummary.ReadingPoint]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("口语进步趋势")
+            Text("读对词数占比")
                 .font(.subheadline)
             if points.count >= 2 {
                 Chart(points) { point in
                     LineMark(
                         x: .value("日期", point.date),
-                        y: .value("内部连续分", point.totalScore)
+                        y: .value("读对占比", point.correctShare)
                     )
-                    .interpolationMethod(.catmullRom)
                     PointMark(
                         x: .value("日期", point.date),
-                        y: .value("内部连续分", point.totalScore)
+                        y: .value("读对占比", point.correctShare)
                     )
                 }
-                .chartYScale(domain: 0...100)
+                .chartYScale(domain: 0.0...1.0)
+                .chartYAxis {
+                    AxisMarks(values: [0.0, 0.25, 0.5, 0.75, 1.0]) {
+                        AxisGridLine()
+                        AxisValueLabel(format: FloatingPointFormatStyle<Double>.Percent.percent)
+                    }
+                }
                 .frame(height: 160)
-                Text("内部连续分仅用于观察练习变化，不代表考试分数。")
-                    .font(.caption2)
+                Text("读对词数 ÷ 原句总词数。没听清的词包含在总词数中，不算读错。")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
-                Text("口语练习记录不足两条，暂时画不出趋势。")
+                Text("完成两次有评分的跟读后，就能看到变化。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -203,7 +273,7 @@ struct MistakeBookView: View {
 
     private var recordsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("全部记录（\(store.records.count)）")
+            Text("最近记录（\(store.records.count)）")
                 .font(.headline)
             ForEach(store.records) { record in
                 NavigationLink {
@@ -224,7 +294,7 @@ struct MistakeBookView: View {
                     .foregroundStyle(record.kind == .speaking ? Color.accentColor : Color.green)
                 Spacer()
                 Text(record.createdAt.formatted(date: .numeric, time: .shortened))
-                    .font(.caption2)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             Text(summary(for: record))
@@ -234,7 +304,7 @@ struct MistakeBookView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .background(CoachTheme.surface, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func summary(for record: MistakeRecord) -> String {
@@ -272,8 +342,11 @@ struct MistakeBookView: View {
 
     private func loadSamples() {
         do {
-            let loaded = try store.loadSamplesIfNeeded()
-            infoMessage = loaded ? "已载入示例数据" : "示例数据已存在"
+            let preview = demo ?? MistakeBookStore.demo()
+            let loaded = try preview.loadSamplesIfNeeded()
+            demo = preview
+            demoMessage = loaded ? "已载入示例数据" : "示例数据已存在"
+            presentingDemo = true
             errorMessage = nil
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? "示例数据加载失败，请稍后重试。"

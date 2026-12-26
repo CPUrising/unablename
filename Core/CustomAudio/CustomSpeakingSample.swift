@@ -125,6 +125,7 @@ struct EvaluationSnapshot: Codable, Equatable, Sendable {
     let unclearWordCount: Int
     let isHumanAdjusted: Bool
     let words: [EvaluationWordSnapshot]
+    var targetSentence: String?
 
     init(
         id: UUID = UUID(),
@@ -160,6 +161,7 @@ struct EvaluationSnapshot: Codable, Equatable, Sendable {
             isHumanAdjusted: result.words.contains { $0.source == .human },
             words: result.words.map(EvaluationWordSnapshot.init(word:))
         )
+        targetSentence = result.referenceText
     }
 }
 

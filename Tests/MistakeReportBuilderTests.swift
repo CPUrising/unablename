@@ -131,3 +131,24 @@ struct MistakeReportBuilderTests {
         #expect(MistakeReportBuilder.trendPoints(from: []).isEmpty)
     }
 }
+
+extension MistakeReportBuilderTests {
+    @Test("读对占比按原句总词数计算，排除未评分和无效数据")
+    func readingShare() {
+        func snapshot(_ total: Int, _ correct: Int, scored: Bool = true) -> EvaluationSnapshot {
+            let words = (0..<total).map { i in
+                EvaluationWordSnapshot(referenceWord: "word", status: i < correct ? .correct : .unclear)
+            }
+            return EvaluationSnapshot(gradeTitle: scored ? "不错" : nil, isInsufficient: !scored,
+                confirmedWordCount: correct, referenceWordCount: total, unclearWordCount: total - correct,
+                isHumanAdjusted: false, words: words)
+        }
+        let summary = SavedLearningSummary(homework: 0, readings: [
+            snapshot(4, 3), snapshot(8, 6), snapshot(4, 4), snapshot(0, 0), snapshot(4, 1, scored: false)
+        ])
+        #expect(summary.points.map(\.correctShare).sorted() == [0.75, 0.75, 1.0])
+        #expect(summary.speakingCount == 5)
+        #expect(summary.weakWords.isEmpty)
+        #expect(SavedLearningSummary.ReadingPoint(id: UUID(), date: .now, correct: 5, total: 4) == nil)
+    }
+}

@@ -13,9 +13,9 @@ struct SpeakingAssessmentView: View {
     @State private var pendingDeleteSample: SpeakingSample?
     @Environment(\.openURL) private var openURL
 
-    init(mistakeBook: (any MistakeBookSaving)? = nil) {
-        let store = CustomSampleStore()
-        _viewModel = State(initialValue: SpeakingAssessmentViewModel(mistakeBook: mistakeBook, customStore: store))
+    init(mistakeBook: (any MistakeBookSaving)? = nil, history: LearningHistory? = nil) {
+        let store = history?.samples ?? CustomSampleStore()
+        _viewModel = State(initialValue: SpeakingAssessmentViewModel(mistakeBook: mistakeBook, customStore: store, history: history))
         _importViewModel = State(initialValue: CustomSampleImportViewModel(store: store))
     }
 
@@ -117,6 +117,21 @@ struct SpeakingAssessmentView: View {
                             .foregroundStyle(CoachTheme.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
+                    } else if viewModel.phase == .preview {
+                        CoachCard {
+                            Label("朗读已就绪", systemImage: "waveform").font(CoachTheme.sectionTitle)
+                            Text(viewModel.selectedSample.text).font(.title3)
+                            Text("可以直接开始评测，也可以先听听自己的朗读。")
+                                .foregroundStyle(CoachTheme.muted)
+                            userAudioPlaybackButton
+                        }
+                        .id("preview")
+                        CoachButton(title: "开始评测", action: viewModel.confirmReading)
+                        CoachButton(title: "重新录音", emphasis: .secondary) {
+                            Task { await viewModel.startRecording() }
+                        }
+                        fileImportSection
+                        Button("放弃本次朗读", action: viewModel.cancelAll)
                     } else if viewModel.isProcessing {
                         CoachFeedback.loading("正在检查录音、识别朗读并计算评分…")
                     } else if let assessment = viewModel.assessment {
@@ -130,10 +145,16 @@ struct SpeakingAssessmentView: View {
                             assessmentSection
                         }
                     }
+                    if viewModel.historyFailed {
+                        Button("重试保存跟读历史", action: viewModel.retryHistory)
+                    }
                     if let message = viewModel.errorMessage { errorBanner(message) }
                     if let warning = viewModel.storageWarning { storageWarningBanner(warning) }
                 }
                 .padding(CoachTheme.Space.page)
+            }
+            .onChange(of: viewModel.phase) { _, phase in
+                if phase == .preview { proxy.scrollTo("preview", anchor: .top) }
             }
             .onChange(of: viewModel.hasResult) { _, available in
                 if available { proxy.scrollTo("feedback", anchor: .top) }
@@ -308,7 +329,7 @@ struct SpeakingAssessmentView: View {
             CoachButton(title: "选择我的朗读文件", emphasis: .secondary) {
                 choosingReading = true
             }
-            Text("用一段英文朗读音频代替录音参与本次评测，不会加入目标句")
+            Text("所选文件仅用于本次评测，不会加入目标句。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

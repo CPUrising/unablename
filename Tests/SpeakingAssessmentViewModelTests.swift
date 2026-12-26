@@ -1,3 +1,4 @@
+import SwiftData
 import Foundation
 import Testing
 @testable import EnglishCoach
@@ -104,7 +105,10 @@ private final class MockUserAudioPlayer: UserAudioPlaying {
     private(set) var stopCallCount = 0
     private(set) var lastURL: URL?
 
-    func play(url: URL) {
+    var callback: ((Bool) -> Void)?
+
+    func play(url: URL, completion: @escaping (Bool) -> Void) {
+        callback = completion
         playCallCount += 1
         lastURL = url
         isPlaying = true
@@ -148,6 +152,12 @@ struct SpeakingAssessmentViewModelTests {
             url: URL(fileURLWithPath: "/tmp/speaking-mock-\(UUID().uuidString).m4a"),
             duration: duration
         )
+    }
+
+    private func confirmPreview(_ vm: SpeakingAssessmentViewModel) async {
+        await waitUntil { vm.phase == .preview }
+        #expect(vm.hasUserAudio && !vm.isPlayingUserAudio && vm.assessment == nil)
+        vm.confirmReading()
     }
 
     private func waitUntil(
@@ -200,6 +210,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: demo,
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { StubAdvisor(stream: stream) }
         )
 
@@ -210,6 +221,7 @@ struct SpeakingAssessmentViewModelTests {
         #expect(demo.stopCallCount >= 1)
 
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .done }
 
         #expect(viewModel.phase == .result)
@@ -228,6 +240,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
@@ -250,11 +263,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .ready && viewModel.errorMessage != nil }
 
         #expect(viewModel.phase == .ready)
@@ -270,11 +285,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "   "),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .ready && viewModel.errorMessage != nil }
 
         #expect(viewModel.assessment == nil)
@@ -289,11 +306,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.assessment != nil)
@@ -312,11 +331,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { StubAdvisor(stream: failingStream) }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.adviceState == .fallback)
@@ -331,11 +352,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result }
 
         viewModel.retryRecording()
@@ -357,6 +380,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: demo,
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
@@ -387,12 +411,14 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             maxRecordingDuration: 0.2,
             timerInterval: 0.05,
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.startRecording()
+        await confirmPreview(viewModel)
         await waitUntil(timeout: 3) { viewModel.phase == .result }
 
         #expect(viewModel.phase == .result)
@@ -411,11 +437,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { StubAdvisor(stream: stream) }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .loading }
 
         viewModel.cancelAll()
@@ -433,11 +461,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         let originalSamples = viewModel.samples
         await viewModel.importAudioFile(from: demoURL)
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.phase == .result)
@@ -464,6 +494,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
@@ -487,11 +518,15 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.importAudioFile(from: demoURL)
 
+        #expect(recognizer.authorizationRequestCount == 0)
+        await confirmPreview(viewModel)
+        await waitUntil { viewModel.phase == .ready }
         #expect(viewModel.phase == .ready)
         #expect(viewModel.assessment == nil)
         #expect(viewModel.isPermissionAlertPresented)
@@ -507,6 +542,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
@@ -531,6 +567,7 @@ struct SpeakingAssessmentViewModelTests {
         )
 
         await viewModel.importAudioFile(from: demoURL)
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result }
 
         let audioURL = try #require(viewModel.userAudioURL)
@@ -562,6 +599,7 @@ struct SpeakingAssessmentViewModelTests {
         )
 
         await viewModel.importAudioFile(from: demoURL)
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result }
         let audioURL = try #require(viewModel.userAudioURL)
 
@@ -596,6 +634,7 @@ struct SpeakingAssessmentViewModelTests {
         )
 
         await viewModel.importAudioFile(from: demoURL)
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result }
         let audioURL = try #require(viewModel.userAudioURL)
 
@@ -614,12 +653,14 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             qualityAnalyzer: { _ in .tooQuiet }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .ready && viewModel.errorMessage != nil }
 
         #expect(viewModel.phase == .ready)
@@ -640,11 +681,13 @@ struct SpeakingAssessmentViewModelTests {
                 alternativeTexts: ["I usually go to school by bike."]
             ),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.attempts.count == 1)
@@ -675,10 +718,12 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.importAudioFile(from: demoURL)
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(recognizer.lastTargetSentence == viewModel.selectedSample.text)
@@ -686,6 +731,7 @@ struct SpeakingAssessmentViewModelTests {
         #expect(viewModel.assessment?.confirmedCorrectCount == 3)
 
         await viewModel.importAudioFile(from: demoURL)
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.isConverged && viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.attempts.count == 2)
@@ -713,11 +759,13 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
         #expect(viewModel.needsRetryPrompt)
 
@@ -726,6 +774,7 @@ struct SpeakingAssessmentViewModelTests {
         #expect(viewModel.attempts.count == 1)
 
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.isConverged && viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.attempts.count == 2)
@@ -743,10 +792,12 @@ struct SpeakingAssessmentViewModelTests {
                 alternativeTexts: ["I usually go to school by bike."]
             ),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
 
         await viewModel.importAudioFile(from: demoURL)
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
         #expect(viewModel.needsRetryPrompt)
 
@@ -772,11 +823,13 @@ struct SpeakingAssessmentViewModelTests {
                 alternativeTexts: ["I usually go to school by bike."]
             ),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { advisor }
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .done && viewModel.advice == "建议 1" }
 
         let before = try #require(viewModel.assessment)
@@ -803,12 +856,14 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             mistakeBook: saver
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.canSaveToMistakeBook)
@@ -837,12 +892,14 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             mistakeBook: saver
         )
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         viewModel.saveToMistakeBook()
@@ -865,6 +922,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -890,6 +948,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: demo,
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -910,6 +969,7 @@ struct SpeakingAssessmentViewModelTests {
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(recognizer.lastTargetSentence == "Hello there.")
@@ -944,6 +1004,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: reloadedStore
         )
@@ -966,6 +1027,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: demo,
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -973,6 +1035,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.selectSample(sample)
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
         viewModel.toggleDemonstration()
         #expect(viewModel.isPlayingDemo)
@@ -1013,6 +1076,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -1020,6 +1084,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.selectSample(sample)
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         viewModel.deleteCustomSample(id: second.id)
@@ -1045,6 +1110,7 @@ struct SpeakingAssessmentViewModelTests {
                 .success(SpeechTranscript(text: "Hello there.")),
             ]),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -1053,6 +1119,7 @@ struct SpeakingAssessmentViewModelTests {
 
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         var history = try #require(store.records.first?.evaluationHistory)
@@ -1066,6 +1133,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.retryRecording()
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         history = try #require(store.records.first?.evaluationHistory)
@@ -1086,6 +1154,7 @@ struct SpeakingAssessmentViewModelTests {
                 alternativeTexts: ["I usually go to school by bike."]
             ),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -1093,6 +1162,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.selectSample(sample)
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         let before = try #require(store.records.first?.evaluationHistory)
@@ -1126,6 +1196,7 @@ struct SpeakingAssessmentViewModelTests {
                 alternativeTexts: ["Hello there."]
             ),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -1133,6 +1204,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.selectSample(sample)
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(viewModel.assessment?.isInsufficient == true)
@@ -1165,6 +1237,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             customStore: store
         )
@@ -1172,6 +1245,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.selectSample(sample)
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         let history = try #require(store.records.first?.evaluationHistory)
@@ -1192,6 +1266,7 @@ struct SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration },
             mistakeBook: saver,
             customStore: store
@@ -1200,6 +1275,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.selectSample(sample)
         await viewModel.startRecording()
         viewModel.stopRecording()
+        await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
         #expect(store.records.first?.evaluationHistory.count == 1)
@@ -1223,12 +1299,14 @@ extension SpeakingAssessmentViewModelTests {
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
         vm.startPractice()
         #expect(!vm.isPracticePresented && vm.practicePlan == nil)
         await vm.startRecording()
         vm.stopRecording()
+        await confirmPreview(vm)
         await waitUntil { vm.phase == .result }
         let original = try #require(vm.assessment)
         vm.startPractice()
@@ -1247,10 +1325,12 @@ extension SpeakingAssessmentViewModelTests {
             samples: [.init(id: "empty", text: " ", demoAudioName: "", demoAudioExtension: "m4a")],
             audioRecorder: recorder, speechRecognizer: MockSpeechRecognizer(text: "hello"),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration }
         )
         await vm.startRecording()
         vm.stopRecording()
+        await confirmPreview(vm)
         await waitUntil { vm.phase == .result }
         #expect(vm.assessment != nil)
         vm.startPractice()
@@ -1266,11 +1346,13 @@ extension SpeakingAssessmentViewModelTests {
         let vm = SpeakingAssessmentViewModel(audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
             advisorProvider: { throw LLMError.missingConfiguration })
         let target = vm.samples[1]
         vm.selectSample(target)
         await vm.startRecording()
         vm.stopRecording()
+        await confirmPreview(vm)
         await waitUntil { vm.phase == .result }
         let result = try #require(vm.assessment)
         vm.startPractice()
@@ -1309,7 +1391,7 @@ extension SpeakingAssessmentViewModelTests {
         recorder.startError = SpeakingError.recordingFailed("测试失败")
         recorder.output = makeOutput()
         let vm = SpeakingAssessmentViewModel(audioRecorder: recorder, speechRecognizer: recognizer,
-            demonstrationPlayer: MockDemoPlayer(), advisorProvider: { throw LLMError.missingConfiguration })
+            demonstrationPlayer: MockDemoPlayer(), userAudioPlayer: MockUserAudioPlayer(), advisorProvider: { throw LLMError.missingConfiguration })
         await vm.startRecording()
         #expect(vm.errorMessage != nil && !vm.isStartingRecording)
         recorder.startError = nil
@@ -1323,8 +1405,120 @@ extension SpeakingAssessmentViewModelTests {
         await vm.startRecording()
         vm.stopRecording()
         vm.stopRecording()
+        await confirmPreview(vm)
         await waitUntil { vm.phase == .result }
         #expect(vm.phase == .result)
         #expect(recorder.stopCallCount == 1 && recognizer.transcribeCallCount == 1)
+    }
+}
+
+extension SpeakingAssessmentViewModelTests {
+    @Test("回听可选，播放中可换文件或直接提交，旧回调无效")
+    func optionalPlayback() async throws {
+        let player = MockUserAudioPlayer()
+        let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
+        let vm = SpeakingAssessmentViewModel(speechRecognizer: recognizer,
+            userAudioPlayer: player, advisorProvider: { throw LLMError.missingConfiguration })
+        let url = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        await vm.importAudioFile(from: url)
+        #expect(player.playCallCount == 0 && vm.phase == .preview)
+        vm.toggleUserAudioPlayback()
+        let stale = try #require(player.callback)
+        let first = try #require(vm.userAudioURL)
+        await vm.importAudioFile(from: url)
+        stale(false)
+        #expect(!vm.isPlayingUserAudio && vm.errorMessage == nil)
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+        vm.toggleUserAudioPlayback()
+        player.stop()
+        player.callback?(false)
+        #expect(vm.errorMessage != nil && vm.phase == .preview)
+        vm.toggleUserAudioPlayback()
+        #expect(vm.isPlayingUserAudio && vm.attempts.isEmpty && recognizer.transcribeCallCount == 0)
+        vm.confirmReading()
+        #expect(!vm.isPlayingUserAudio && vm.phase == .processing)
+        vm.confirmReading()
+        await waitUntil { vm.phase == .result }
+        #expect(recognizer.transcribeCallCount == 1)
+        vm.cancelAll()
+    }
+}
+
+extension SpeakingAssessmentViewModelTests {
+    @Test("重启读取历史、按轮次去重，删除素材同步更新")
+    func reportHistory() throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sample = try addCustomSample(to: store, text: "I like apples")
+        let snapshot = EvaluationSnapshot(result: SpeakingScorer.score(
+            reference: sample.confirmedText, recognized: "I like bananas", duration: 2))
+        try store.appendEvaluation(sampleID: sample.id, snapshot: snapshot)
+        try store.appendEvaluation(sampleID: sample.id, snapshot: snapshot)
+        let url = root.appendingPathComponent("history.store")
+        let id = UUID()
+        do {
+            let history = LearningHistory(samples: store, configuration: .init(url: url))
+            try history.recordHomework(id: id)
+            try history.recordHomework(id: id)
+            #expect(history.report.speakingCount == 1)
+            #expect(history.report.points.first?.correct == 2)
+        }
+        let loaded = LearningHistory(samples: CustomSampleStore(rootDirectory: root), configuration: .init(url: url))
+        #expect(loaded.report.homeworkCount == 1)
+        #expect(loaded.report.weakWords.first?.word == "apples")
+        try loaded.samples.delete(id: sample.id)
+        #expect(loaded.report.speakingCount == 0)
+    }
+}
+
+extension SpeakingAssessmentViewModelTests {
+    @Test("内置跟读回听不计数，确认后独立练习自动计数，取消不计数")
+    func confirmedHistory() async throws {
+        let (samples, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = LearningHistory(samples: samples, configuration: .init(isStoredInMemoryOnly: true))
+        let vm = SpeakingAssessmentViewModel(
+            speechRecognizer: MockSpeechRecognizer(results: Array(repeating: .success(
+                SpeechTranscript(text: "I usually go to school by bike.")), count: 2)),
+            userAudioPlayer: MockUserAudioPlayer(), advisorProvider: { throw LLMError.missingConfiguration },
+            history: history)
+        let url = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        await vm.importAudioFile(from: url)
+        vm.cancelAll()
+        for n in 1...2 {
+            await vm.importAudioFile(from: url)
+            #expect(history.report.speakingCount == n - 1)
+            vm.confirmReading()
+            await waitUntil { vm.phase == .result }
+            #expect(vm.phase == .result)
+            #expect(history.report.speakingCount == n)
+            vm.retryRecording()
+        }
+    }
+}
+
+extension SpeakingAssessmentViewModelTests {
+    @Test("学习历史写入失败后同标识重试，不评分不进趋势")
+    func retryHistoryWrite() throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var fail = true
+        let history = LearningHistory(samples: store, configuration: .init(isStoredInMemoryOnly: true)) { context in
+            if fail { throw MistakeBookError.saveFailed }
+            try context.save()
+        }
+        let reading = EvaluationSnapshot(gradeTitle: nil, isInsufficient: true,
+            confirmedWordCount: 1, referenceWordCount: 3, unclearWordCount: 2, isHumanAdjusted: false,
+            words: [.init(referenceWord: "cat", status: .missing),
+                    .init(referenceWord: "is", status: .unclear),
+                    .init(referenceWord: "here", status: .unclear)])
+        #expect(throws: MistakeBookError.saveFailed) { try history.recordReading(reading) }
+        #expect(history.report.speakingCount == 0)
+        fail = false
+        try history.recordReading(reading)
+        try history.recordReading(reading)
+        #expect(history.report.speakingCount == 1)
+        #expect(history.report.points.isEmpty && history.report.weakWords.isEmpty)
+        #expect(history.report.observations.count == 2)
     }
 }

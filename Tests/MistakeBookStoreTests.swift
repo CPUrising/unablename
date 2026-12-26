@@ -22,9 +22,10 @@ private func makeInMemoryConfiguration() -> ModelConfiguration {
 }
 
 @MainActor
-private func makeStore(now: @escaping () -> Date) throws -> MistakeBookStore {
+private func makeStore(isDemo: Bool = false, now: @escaping () -> Date) throws -> MistakeBookStore {
     let configuration = makeInMemoryConfiguration()
     return MistakeBookStore(
+        isDemo: isDemo,
         now: now,
         calendar: reviewCalendar,
         containerProvider: {
@@ -107,10 +108,24 @@ struct MistakeBookStoreTests {
         #expect(store.observations.map(\.word) == ["apples"])
     }
 
+    @Test("内置题主动保存仍计入个人记录")
+    func personalMaterial() throws {
+        let store = try makeStore(now: { self.baseDate })
+        let demo = try makeStore(isDemo: true, now: { self.baseDate })
+        try demo.loadSamplesIfNeeded()
+        #expect(Set(demo.records.map(\.id)) == MistakeSampleData.legacyIDs)
+        #expect(store.records.isEmpty)
+        let sample = try #require(demo.records.first { $0.kind == .homework })
+        try store.saveHomeworkResult(question: sample.questionText, explanation: sample.explanationText)
+        #expect(store.records.count == 1)
+        #expect(!MistakeSampleData.legacyIDs.contains(store.records[0].id))
+        #expect(store.weakWords.isEmpty)
+    }
+
     @Test("示例数据幂等载入并生成待复习与报告")
     func sampleDataLoadsIdempotently() throws {
         let clock = StoreClock(baseDate)
-        let store = try makeStore(now: { clock.now })
+        let store = try makeStore(isDemo: true, now: { clock.now })
 
         #expect(try store.loadSamplesIfNeeded())
         #expect(store.records.count == 4)
@@ -129,7 +144,7 @@ struct MistakeBookStoreTests {
     @Test("标记已复习按 3 天、7 天顺延并移出今日待复习")
     func markReviewedAdvancesAndLeavesDueList() throws {
         let clock = StoreClock(baseDate)
-        let store = try makeStore(now: { clock.now })
+        let store = try makeStore(isDemo: true, now: { clock.now })
         try store.loadSamplesIfNeeded()
 
         let firstItem = try #require(store.reviewItems.first { $0.wordKey == "usually" })
@@ -155,7 +170,7 @@ struct MistakeBookStoreTests {
     @Test("标记已掌握后移出待复习且再次读错时重置")
     func masteredWordLeavesPlanAndResetsOnRemistake() throws {
         let clock = StoreClock(baseDate)
-        let store = try makeStore(now: { clock.now })
+        let store = try makeStore(isDemo: true, now: { clock.now })
         try store.loadSamplesIfNeeded()
 
         let item = try #require(store.reviewItems.first { $0.wordKey == "usually" })
@@ -219,5 +234,103 @@ struct MistakeBookStoreTests {
             try store.loadSamplesIfNeeded()
         }
         #expect(store.records.isEmpty)
+    }
+}
+
+extension MistakeBookStoreTests {
+    @Test("旧库混合记录迁移失败回滚，重启保留掌握状态，删除不恢复演示词")
+    func legacyMigration() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func openLibrary() throws -> ModelContainer {
+            try ModelContainer(for: MistakeRecord.self, ReviewItem.self,
+                configurations: ModelConfiguration(url: folder.appendingPathComponent("legacy.store")))
+        }
+        let old = baseDate.addingTimeInterval(-864000)
+        do {
+            let legacy = MistakeBookStore(isDemo: true, now: { old }, containerProvider: openLibrary)
+            try legacy.loadSamplesIfNeeded()
+            let item = try #require(legacy.reviewItems.first { $0.wordKey == "usually" })
+            try legacy.markReviewed(item)
+            try legacy.markMastered(item)
+            let context = ModelContext(try openLibrary())
+            let result = SpeakingScorer.score(reference: "I usually go to school by bike.",
+                recognized: "Are you kuru school by bike", duration: 3.2)
+            context.insert(MistakeRecordFactory.speakingRecord(from: result, createdAt: baseDate))
+            try context.save()
+        }
+        let failed = MistakeBookStore(migrationSave: { _ in throw MistakeBookError.saveFailed },
+                                      containerProvider: openLibrary)
+        #expect(failed.storageWarning != nil)
+        #expect(failed.reviewItems.isEmpty)
+        let check = ModelContext(try openLibrary())
+        #expect(try check.fetchCount(FetchDescriptor<ReviewItem>()) == 5)
+        for pass in 1...2 {
+            let personal = MistakeBookStore(calendar: reviewCalendar, containerProvider: openLibrary)
+            #expect(personal.storageWarning == nil)
+            #expect(personal.records.count == 1)
+            #expect(personal.dueReviewItems(now: baseDate).isEmpty)
+            let shared = try #require(personal.reviewItems.first { $0.wordKey == "usually" })
+            #expect(shared.stage == 1)
+            #expect(shared.isMastered)
+            #expect(shared.nextReviewDate == baseDate.addingTimeInterval(86400))
+            if pass == 2 { try personal.delete(try #require(personal.records.first)) }
+        }
+        let empty = MistakeBookStore(containerProvider: openLibrary)
+        #expect(empty.records.isEmpty)
+        #expect(empty.reviewItems.isEmpty)
+        #expect(try ModelContext(openLibrary()).fetchCount(FetchDescriptor<MistakeRecord>()) == 4)
+    }
+}
+
+extension MistakeBookStoreTests {
+    @Test("讲题、未评、重复词和删除后建议按保存范围更新")
+    func reportScope() throws {
+        let store = try makeStore(now: { self.baseDate })
+        try store.saveHomeworkResult(question: "Hello", explanation: "你好")
+        func summary() -> SavedLearningSummary { SavedLearningSummary(records: store.records) }
+        #expect(summary().homeworkCount == 1)
+        #expect(summary().speakingCount == 0)
+        #expect(summary().suggestion == nil)
+        try store.saveSpeakingResult(unclearOnlyResult())
+        #expect(summary().suggestion?.contains("安静") == true)
+        #expect(summary().points.count < 2)
+        try store.saveSpeakingResult(weakResult())
+        try store.saveSpeakingResult(weakResult())
+        #expect(summary().weakWords.first?.count == 2)
+        #expect(summary().suggestion?.contains("apples") == true)
+        for record in store.records where record.kind == .speaking { try store.delete(record) }
+        #expect(summary().suggestion == nil)
+        #expect(summary().points.isEmpty)
+    }
+}
+
+extension MistakeBookStoreTests {
+    @Test("跟读历史按本地日期倒序，保留同秒记录和旧版未评分词")
+    func readingHistoryDays() throws {
+        var calendar = reviewCalendar
+        calendar.timeZone = TimeZone(secondsFromGMT: 28800)!
+        let midnight = calendar.startOfDay(for: baseDate)
+        func entry(_ offset: TimeInterval) throws -> ReadingHistoryEntry {
+            let value = EvaluationSnapshot(date: midnight.addingTimeInterval(offset),
+                gradeTitle: nil, isInsufficient: true, confirmedWordCount: 0, referenceWordCount: 2,
+                unclearWordCount: 2, isHumanAdjusted: false,
+                words: [.init(referenceWord: "go", status: .unclear), .init(referenceWord: "go", status: .unclear)])
+            let old = try JSONDecoder().decode(EvaluationSnapshot.self, from: JSONEncoder().encode(value))
+            return ReadingHistoryEntry(snapshot: old)
+        }
+        let days = try ReadingHistoryEntry.days([entry(-1), entry(0), entry(2), entry(2)], calendar: calendar)
+        #expect(days.map { $0.entries.count } == [3, 1])
+        let first = try #require(days.first?.entries.first)
+        #expect(first.date == midnight.addingTimeInterval(2))
+        #expect(first.reconstructed && first.sentence == "go go")
+        #expect(first.grade == "未评分" && first.correct == 0)
+        let demo = try #require(MistakeSampleData.loadRecords())
+        let report = SavedLearningSummary(records: demo)
+        #expect(report.entries.count == 3)
+        #expect(report.entries.allSatisfy { $0.differencesOnly })
+        let latest = EvaluationSnapshot(result: weakResult())
+        #expect(ReadingHistoryEntry(snapshot: latest).sentence == "I like apples")
     }
 }

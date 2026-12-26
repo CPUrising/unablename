@@ -5,7 +5,7 @@ import Observation
 @MainActor
 protocol UserAudioPlaying: AnyObject {
     var isPlaying: Bool { get }
-    func play(url: URL)
+    func play(url: URL, completion: @escaping (Bool) -> Void)
     func stop()
 }
 
@@ -16,7 +16,9 @@ final class UserAudioPlayer: NSObject, UserAudioPlaying, AVAudioPlayerDelegate {
 
     private var player: AVAudioPlayer?
 
-    func play(url: URL) {
+    private var completion: ((Bool) -> Void)?
+
+    func play(url: URL, completion: @escaping (Bool) -> Void = { _ in }) {
         stop()
 
         do {
@@ -27,17 +29,20 @@ final class UserAudioPlayer: NSObject, UserAudioPlaying, AVAudioPlayerDelegate {
         }
 
         guard let player = try? AVAudioPlayer(contentsOf: url) else {
-            isPlaying = false
+            completion(false)
             return
         }
 
+        self.completion = completion
         self.player = player
         player.delegate = self
         player.prepareToPlay()
         isPlaying = player.play()
+        if !isPlaying { finish(ObjectIdentifier(player), success: false) }
     }
 
     func stop() {
+        completion = nil
         player?.delegate = nil
         player?.stop()
         player = nil
@@ -45,20 +50,24 @@ final class UserAudioPlayer: NSObject, UserAudioPlaying, AVAudioPlayerDelegate {
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor [weak self] in
-            self?.handlePlaybackEnded()
-        }
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in self?.finish(id, success: flag) }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        Task { @MainActor [weak self] in
-            self?.handlePlaybackEnded()
-        }
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in self?.finish(id, success: false) }
     }
 
-    private func handlePlaybackEnded() {
-        if let player, player.isPlaying { return }
-        player = nil
-        isPlaying = false
+    nonisolated func audioPlayerBeginInterruption(_ player: AVAudioPlayer) {
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in self?.finish(id, success: false) }
+    }
+
+    private func finish(_ id: ObjectIdentifier, success: Bool) {
+        guard let player, ObjectIdentifier(player) == id else { return }
+        let callback = completion
+        stop()
+        callback?(success)
     }
 }

@@ -1,26 +1,27 @@
 import SwiftUI
 
 struct RootTabView: View {
+    @State private var history = LearningHistory(samples: CustomSampleStore())
     @Bindable var router: AppRouter
     @Environment(MistakeBookStore.self) private var mistakeStore
 
     var body: some View {
         TabView(selection: $router.selectedTab) {
-            HomeworkExplainView(mistakeBook: mistakeStore)
+            HomeworkExplainView(mistakeBook: mistakeStore, history: history)
                 .tint(nil)
                 .tabItem {
                     Label(AppTab.homeworkExplain.title, systemImage: AppTab.homeworkExplain.systemImage)
                 }
                 .tag(AppTab.homeworkExplain)
 
-            SpeakingAssessmentView(mistakeBook: mistakeStore)
+            SpeakingAssessmentView(mistakeBook: mistakeStore, history: history)
                 .tint(nil)
                 .tabItem {
                     Label(AppTab.speakingAssessment.title, systemImage: AppTab.speakingAssessment.systemImage)
                 }
                 .tag(AppTab.speakingAssessment)
 
-            MistakeBookView()
+            MistakeBookView(history: history)
                 .tint(nil)
                 .tabItem {
                     Label(AppTab.mistakeBook.title, systemImage: AppTab.mistakeBook.systemImage)

@@ -32,11 +32,14 @@ final class MistakeBookStore: MistakeBookSaving {
     private(set) var reviewItems: [ReviewItem] = []
     private(set) var storageWarning: String?
 
-    private let context: ModelContext?
+    let isDemo: Bool
+    private var context: ModelContext?
     private let now: () -> Date
     private let calendar: Calendar
 
     init(
+        isDemo: Bool = false,
+        migrationSave: @escaping (ModelContext) throws -> Void = { try $0.save() },
         now: @escaping () -> Date = { Date() },
         calendar: Calendar = .current,
         containerProvider: @escaping () throws -> ModelContainer = {
@@ -50,6 +53,7 @@ final class MistakeBookStore: MistakeBookSaving {
             )
         }
     ) {
+        self.isDemo = isDemo
         self.now = now
         self.calendar = calendar
         do {
@@ -65,7 +69,14 @@ final class MistakeBookStore: MistakeBookSaving {
                 self.storageWarning = "本地存储不可用，暂时无法保存错题。"
             }
         }
-        reload()
+        reload(migrationSave: migrationSave)
+    }
+
+    static func demo() -> MistakeBookStore {
+        MistakeBookStore(isDemo: true, containerProvider: {
+            try ModelContainer(for: MistakeRecord.self, ReviewItem.self,
+                               configurations: ModelConfiguration("MistakeDemo"))
+        })
     }
 
     var weakWords: [WeakWordStat] {
@@ -121,6 +132,7 @@ final class MistakeBookStore: MistakeBookSaving {
     @discardableResult
     func loadSamplesIfNeeded() throws -> Bool {
         guard context != nil else { throw MistakeBookError.storageUnavailable }
+        guard isDemo else { throw MistakeBookError.saveFailed }
         guard let sampleRecords = MistakeSampleData.loadRecords(now: now()) else {
             throw MistakeBookError.sampleDecodeFailed
         }
@@ -198,7 +210,12 @@ final class MistakeBookStore: MistakeBookSaving {
         for aggregate in aggregates {
             let key = aggregate.word.lowercased()
             if let item = itemsByKey[key] {
-                item.displayWord = aggregate.word
+                if item.displayWord != aggregate.word { item.displayWord = aggregate.word }
+                if item.createdAt < aggregate.firstDate {
+                    item.createdAt = aggregate.firstDate
+                    let earliest = ReviewScheduler.initialNextReviewDate(from: aggregate.firstDate, calendar: calendar)
+                    item.nextReviewDate = max(item.nextReviewDate, earliest)
+                }
                 if item.isMastered, resetKeys.contains(key) {
                     let reset = ReviewScheduler.resetForRemistake(now: currentDate, calendar: calendar)
                     item.isMastered = false
@@ -224,7 +241,7 @@ final class MistakeBookStore: MistakeBookSaving {
         }
     }
 
-    private func reload() {
+    private func reload(migrationSave: ((ModelContext) throws -> Void)? = nil) {
         guard let context else {
             records = []
             reviewItems = []
@@ -236,7 +253,21 @@ final class MistakeBookStore: MistakeBookSaving {
         let reviewDescriptor = FetchDescriptor<ReviewItem>(
             sortBy: [SortDescriptor(\ReviewItem.nextReviewDate, order: .forward)]
         )
-        records = (try? context.fetch(recordDescriptor)) ?? []
-        reviewItems = (try? context.fetch(reviewDescriptor)) ?? []
+        do {
+            let fetched = try context.fetch(recordDescriptor)
+            let visible = isDemo ? fetched : fetched.filter { !MistakeSampleData.legacyIDs.contains($0.id) }
+            if let migrationSave, visible.count != fetched.count {
+                try syncReviewItems(allRecords: visible, resetMasteredFor: [], context: context)
+                if context.hasChanges { try migrationSave(context) }
+            }
+            reviewItems = try context.fetch(reviewDescriptor)
+            records = visible
+        } catch {
+            context.rollback()
+            self.context = nil
+            records = []
+            reviewItems = []
+            storageWarning = "无法读取错题和复习计划，请重新打开应用。"
+        }
     }
 }

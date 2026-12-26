@@ -7,6 +7,7 @@ final class SpeakingAssessmentViewModel {
     enum Phase: Equatable {
         case ready
         case recording
+        case preview
         case processing
         case result
     }
@@ -51,6 +52,8 @@ final class SpeakingAssessmentViewModel {
     private var processingTask: Task<Void, Never>?
     private var adviceTask: Task<Void, Never>?
     private var recordingStartedAt: Date?
+    private let history: LearningHistory?
+    private(set) var historyFailed = false
     private var activeEvaluationSampleID: UUID?
     private var activeEvaluationSnapshotID: UUID?
 
@@ -70,13 +73,15 @@ final class SpeakingAssessmentViewModel {
             AudioQualityAnalyzer.analyze(url: $0)
         },
         mistakeBook: (any MistakeBookSaving)? = nil,
-        customStore: CustomSampleStoring? = nil
+        customStore: CustomSampleStoring? = nil,
+        history: LearningHistory? = nil
     ) {
         let resolvedSamples = samples.isEmpty ? SpeakingSamples.all : samples
         self.builtInSamples = resolvedSamples
         self.samples = resolvedSamples
         self.selectedSample = resolvedSamples[0]
         self.customStore = customStore
+        self.history = history
         self.audioRecorder = audioRecorder ?? SystemAudioRecorder()
         self.speechRecognizer = speechRecognizer ?? SpeechFrameworkRecognizer()
         self.demonstrationPlayer = demonstrationPlayer ?? DemonstrationPlayer()
@@ -93,7 +98,8 @@ final class SpeakingAssessmentViewModel {
     }
 
     private var pendingRecording: UUID?
-    private var pendingImport: UUID?
+    private var playbackID: UUID?
+    private var importedReading = false
     var isStartingRecording: Bool { pendingRecording != nil }
 
     var isRecording: Bool { phase == .recording }
@@ -128,6 +134,7 @@ final class SpeakingAssessmentViewModel {
         guard let assessment,
               let plan = PracticePlanBuilder.makePlan(sentence: selectedSample.text, result: assessment) else { return }
         demonstrationPlayer.stop()
+        playbackID = nil
         userAudioPlayer.stop()
         practicePlan = plan
         isPracticePresented = true
@@ -146,6 +153,7 @@ final class SpeakingAssessmentViewModel {
     func selectSample(_ sample: SpeakingSample) {
         guard sample != selectedSample else { return }
         cancelAll()
+        resetAttemptState()
         selectedSample = sample
         resetResult()
         phase = .ready
@@ -171,6 +179,7 @@ final class SpeakingAssessmentViewModel {
         }
         if wasSelected {
             cancelAll()
+            resetAttemptState()
             resetResult()
             phase = .ready
         }
@@ -184,6 +193,7 @@ final class SpeakingAssessmentViewModel {
             return
         }
         guard phase != .recording else { return }
+        playbackID = nil
         userAudioPlayer.stop()
         demonstrationPlayer.play(
             audioURL: selectedSample.demoAudioURL(),
@@ -194,15 +204,46 @@ final class SpeakingAssessmentViewModel {
     func toggleUserAudioPlayback() {
         guard let userAudioURL else { return }
         if userAudioPlayer.isPlaying {
+            playbackID = nil
             userAudioPlayer.stop()
             return
         }
         demonstrationPlayer.stop()
-        userAudioPlayer.play(url: userAudioURL)
+        let id = UUID()
+        playbackID = id
+        if phase == .preview { errorMessage = nil }
+        userAudioPlayer.play(url: userAudioURL) { [weak self] success in
+            guard let self, self.playbackID == id else { return }
+            self.playbackID = nil
+            if !success {
+                self.errorMessage = self.phase == .preview
+                    ? "回听未完成，可以直接评测或重新播放。"
+                    : "播放未完成，请重新播放。"
+            }
+        }
+    }
+
+    private func preview(_ output: RecordingOutput) {
+        userAudioURL = output.url
+        recordingDuration = output.duration
+        phase = .preview
+    }
+
+    func confirmReading() {
+        guard phase == .preview, let url = userAudioURL else { return }
+        playbackID = nil
+        userAudioPlayer.stop()
+        errorMessage = nil
+        phase = .processing
+        let output = RecordingOutput(url: url, duration: recordingDuration)
+        processingTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            await self?.recognizeAndScore(output)
+        }
     }
 
     func startRecording() async {
-        await beginRecording(isRetryAttempt: false)
+        await beginRecording(isRetryAttempt: phase == .preview && isAwaitingRetryAttempt)
     }
 
     /// 重录提示中的"重录整句"：作为第二次尝试录音
@@ -251,31 +292,12 @@ final class SpeakingAssessmentViewModel {
             return
         }
 
-        phase = .processing
-        let id = UUID()
-        pendingImport = id
-        defer { if pendingImport == id { pendingImport = nil } }
-        let authorized = await speechRecognizer.requestAuthorization()
-        guard pendingImport == id, !Task.isCancelled, phase == .processing else {
+        guard !Task.isCancelled else {
             try? FileManager.default.removeItem(at: destination)
             return
         }
-        guard authorized else {
-            try? FileManager.default.removeItem(at: destination)
-            phase = .ready
-            permissionAlertMessage = "导入音频文件需要语音识别权限，请在系统设置中允许访问。"
-            isPermissionAlertPresented = true
-            errorMessage = SpeakingError.speechPermissionDenied.errorDescription
-            return
-        }
-
-        recordingDuration = duration
-        userAudioURL = destination
-        processingTask?.cancel()
-        processingTask = Task { [weak self] in
-            guard let self else { return }
-            await self.recognizeAndScore(RecordingOutput(url: destination, duration: duration))
-        }
+        importedReading = true
+        preview(RecordingOutput(url: destination, duration: duration))
     }
 
     func handleFileImportFailure(_ error: Error) {
@@ -289,6 +311,7 @@ final class SpeakingAssessmentViewModel {
 
     /// 重新录音：清空结果、尝试次数与重录提示，回到可录音状态
     func retryRecording() {
+        resetAttemptState()
         cancelAll()
         audioRecorder.cancel()
         demonstrationPlayer.stop()
@@ -329,7 +352,7 @@ final class SpeakingAssessmentViewModel {
         demonstrationPlayer.stop()
         cancelTasks()
         clearUserAudio()
-        resetAttemptState()
+        if phase != .result { resetAttemptState() }
 
         if phase == .recording {
             audioRecorder.cancel()
@@ -343,7 +366,7 @@ final class SpeakingAssessmentViewModel {
             }
         }
 
-        if phase == .recording || phase == .processing {
+        if phase == .recording || phase == .processing || phase == .preview {
             phase = .ready
         }
     }
@@ -351,7 +374,7 @@ final class SpeakingAssessmentViewModel {
     // MARK: - Private
 
     private func beginRecording(isRetryAttempt: Bool) async {
-        guard !isStartingRecording, phase == .ready || phase == .result else { return }
+        guard !isStartingRecording, phase == .ready || phase == .result || phase == .preview else { return }
         demonstrationPlayer.stop()
         cancelTasks()
         clearUserAudio()
@@ -404,15 +427,16 @@ final class SpeakingAssessmentViewModel {
         processingTask = Task { [weak self] in
             guard let self else { return }
             let output = await self.audioRecorder.stop()
-            guard !Task.isCancelled, self.phase == .processing else { return }
+            guard !Task.isCancelled, self.phase == .processing else {
+                if let output { try? FileManager.default.removeItem(at: output.url) }
+                return
+            }
             guard let output else {
                 self.errorMessage = SpeakingError.recordingFailed("未取得录音数据").errorDescription
                 self.phase = .ready
                 return
             }
-            self.recordingDuration = output.duration
-            self.userAudioURL = output.url
-            await self.recognizeAndScore(output)
+            self.preview(output)
         }
     }
 
@@ -434,6 +458,18 @@ final class SpeakingAssessmentViewModel {
     }
 
     private func recognizeAndScore(_ output: RecordingOutput) async {
+        if importedReading {
+            let authorized = await speechRecognizer.requestAuthorization()
+            guard !Task.isCancelled, phase == .processing else { return }
+            guard authorized else {
+                clearUserAudio()
+                phase = .ready
+                permissionAlertMessage = "评测朗读文件需要语音识别权限，请在系统设置中允许访问。"
+                isPermissionAlertPresented = true
+                errorMessage = SpeakingError.speechPermissionDenied.errorDescription
+                return
+            }
+        }
         let qualityAnalyzer = self.qualityAnalyzer
         let quality = await Task.detached(priority: .userInitiated) {
             qualityAnalyzer(output.url)
@@ -550,6 +586,8 @@ final class SpeakingAssessmentViewModel {
     }
 
     private func clearUserAudio() {
+        importedReading = false
+        playbackID = nil
         userAudioPlayer.stop()
         if let userAudioURL {
             try? FileManager.default.removeItem(at: userAudioURL)
@@ -559,7 +597,6 @@ final class SpeakingAssessmentViewModel {
 
     private func cancelTasks() {
         pendingRecording = nil
-        pendingImport = nil
         recordingTimerTask?.cancel()
         recordingTimerTask = nil
         processingTask?.cancel()
@@ -572,6 +609,7 @@ final class SpeakingAssessmentViewModel {
         attempts = []
         isConverged = false
         hasChosenCurrentResult = false
+        historyFailed = false
         activeEvaluationSampleID = nil
         activeEvaluationSnapshotID = nil
     }
@@ -599,25 +637,31 @@ final class SpeakingAssessmentViewModel {
         }
     }
 
-    /// 为自定义目标句记录评测历史：同一轮内（收敛/改判）更新最近一条，新一轮追加
+    func retryHistory() {
+        guard historyFailed, let assessment else { return }
+        recordEvaluationHistory(for: assessment)
+    }
+
+    /// 同一轮的重试和改判沿用原标识，收藏独立于历史。
     private func recordEvaluationHistory(for result: SpeakingAssessmentResult) {
-        guard let sampleID = selectedSample.customID, let customStore else { return }
-        let isSameRound = activeEvaluationSampleID == sampleID
-        let snapshot = EvaluationSnapshot(
-            id: isSameRound ? (activeEvaluationSnapshotID ?? UUID()) : UUID(),
-            date: Date(),
-            result: result
-        )
+        let snapshot = EvaluationSnapshot(id: activeEvaluationSnapshotID ?? UUID(), result: result)
+        activeEvaluationSnapshotID = snapshot.id
         do {
-            if isSameRound {
-                try customStore.updateLatestEvaluation(sampleID: sampleID, snapshot: snapshot)
+            if let sampleID = selectedSample.customID, let customStore {
+                if activeEvaluationSampleID == sampleID {
+                    try customStore.updateLatestEvaluation(sampleID: sampleID, snapshot: snapshot)
+                } else {
+                    try customStore.appendEvaluation(sampleID: sampleID, snapshot: snapshot)
+                }
+                activeEvaluationSampleID = sampleID
             } else {
-                try customStore.appendEvaluation(sampleID: sampleID, snapshot: snapshot)
+                try history?.recordReading(snapshot)
             }
-            activeEvaluationSampleID = sampleID
-            activeEvaluationSnapshotID = snapshot.id
+            if historyFailed { errorMessage = nil }
+            historyFailed = false
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "评测历史保存失败。"
+            historyFailed = true
+            errorMessage = "评测历史保存失败，请重试。"
         }
     }
 

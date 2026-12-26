@@ -82,60 +82,43 @@ struct HomeworkImagePicker: View {
     @State private var isCameraUnavailableAlertPresented = false
     @State private var selectedPhotoItem: PhotosPickerItem?
 
+    @State private var capturedImage: UIImage?
+    @State private var photoError = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("选择作业题目图片")
-                .font(.headline)
-
-            HStack(spacing: 12) {
-                Button {
-                    handleCameraTap()
-                } label: {
-                    Label("拍照", systemImage: "camera")
+        VStack(spacing: CoachTheme.Space.medium) {
+            HStack(spacing: CoachTheme.Space.page) {
+                CoachIcon(kind: .camera)
+                VStack(alignment: .leading, spacing: CoachTheme.Space.tiny) {
+                    Text("拍下题目，分步讲解").font(CoachTheme.sectionTitle)
+                    Text("一次拍一道题，把题干和选项拍清楚。")
+                        .font(CoachTheme.note).foregroundStyle(CoachTheme.muted)
                 }
-                .buttonStyle(.borderedProminent)
-
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                    Label("相册", systemImage: "photo.on.rectangle")
-                }
-                .buttonStyle(.bordered)
+                Spacer(minLength: 0)
             }
-
-            Text("示例题目")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(HomeworkSamples.all) { sample in
-                        Button {
-                            if let image = HomeworkSamples.image(for: sample) {
-                                onPickImage(image)
-                            }
-                        } label: {
-                            VStack(spacing: 6) {
-                                if let image = HomeworkSamples.image(for: sample) {
-                                    Image(uiImage: image)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 120, height: 80)
-                                        .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                }
-                                Text(sample.title)
-                                    .font(.caption)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            CoachButton(title: "拍照识题", action: handleCameraTap)
+            PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                Label("从相册选择", systemImage: "photo.on.rectangle")
+                    .font(CoachTheme.action)
+                    .foregroundStyle(CoachTheme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(CoachTheme.surface, in: RoundedRectangle(cornerRadius: CoachTheme.buttonRadius))
             }
+            if selectedPhotoItem != nil { ProgressView("正在读取图片…") }
+            if photoError { Text("图片读取失败，请重新选择。").foregroundStyle(CoachTheme.attention) }
         }
-        .fullScreenCover(isPresented: $isCameraPresented) {
+        .padding(CoachTheme.Space.page)
+        .background(CoachTheme.lavender.gradient, in: RoundedRectangle(cornerRadius: CoachTheme.cardRadius))
+        .fullScreenCover(isPresented: $isCameraPresented, onDismiss: {
+            if let image = capturedImage {
+                capturedImage = nil
+                onPickImage(image)
+            }
+        }) {
             CameraPicker(
                 onImagePicked: { image in
+                    capturedImage = image
                     isCameraPresented = false
-                    onPickImage(image)
                 },
                 onCancel: {
                     isCameraPresented = false
@@ -143,11 +126,9 @@ struct HomeworkImagePicker: View {
             )
             .ignoresSafeArea()
         }
-        .onChange(of: selectedPhotoItem) { _, item in
-            guard let item else { return }
-            Task {
-                await loadPhoto(item)
-            }
+        .task(id: selectedPhotoItem) {
+            guard let item = selectedPhotoItem else { return }
+            await loadPhoto(item)
         }
         .alert("无法使用相机", isPresented: $isCameraDeniedAlertPresented) {
             Button("去设置") {
@@ -157,12 +138,12 @@ struct HomeworkImagePicker: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("请在系统设置中允许访问相机，或改用相册与示例题目。")
+            Text("请在系统设置中允许访问相机，或从相册选择图片。")
         }
         .alert("相机不可用", isPresented: $isCameraUnavailableAlertPresented) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text("当前设备没有可用相机，请从相册选择或使用示例题目。")
+            Text("当前设备没有可用相机，请从相册选择图片。")
         }
     }
 
@@ -188,11 +169,13 @@ struct HomeworkImagePicker: View {
 
     @MainActor
     private func loadPhoto(_ item: PhotosPickerItem) async {
-        defer { selectedPhotoItem = nil }
+        photoError = false
+        defer { if selectedPhotoItem == item { selectedPhotoItem = nil } }
         guard let data = try? await item.loadTransferable(type: Data.self),
               let image = UIImage(data: data) else {
+            if !Task.isCancelled { photoError = true }
             return
         }
-        onPickImage(image)
+        if !Task.isCancelled { onPickImage(image) }
     }
 }

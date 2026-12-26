@@ -99,3 +99,80 @@ enum MistakeReportBuilder {
         return sentences
     }
 }
+
+struct SavedLearningSummary {
+    let homeworkCount: Int
+    let entries: [ReadingHistoryEntry]
+    var speakingCount: Int { entries.count }
+    let weakWords: [WeakWordStat]
+    let observations: [WeakWordStat]
+    struct ReadingPoint: Identifiable {
+        let id: UUID
+        let date: Date
+        let correct: Int
+        let total: Int
+        var correctShare: Double { Double(correct) / Double(total) }
+
+        init?(id: UUID, date: Date, correct: Int, total: Int) {
+            guard total > 0, (0...total).contains(correct) else { return nil }
+            self.id = id
+            self.date = date
+            self.correct = correct
+            self.total = total
+        }
+    }
+    let points: [ReadingPoint]
+
+    init(homework: Int, readings: [EvaluationSnapshot]) {
+        homeworkCount = homework
+        entries = readings.map(ReadingHistoryEntry.init(snapshot:))
+        var weak: [String: Int] = [:]
+        var unclear: [String: Int] = [:]
+        var trend: [ReadingPoint] = []
+        for reading in readings {
+            let scored = !reading.isInsufficient && reading.gradeTitle != nil
+            for word in reading.words {
+                let key = word.referenceWord.lowercased()
+                switch word.status {
+                case .unclear: unclear[key, default: 0] += 1
+                case .missing, .substituted:
+                    if scored { weak[key, default: 0] += 1 }
+                case .correct: break
+                }
+            }
+            if scored, let point = ReadingPoint(id: reading.id, date: reading.date,
+                correct: reading.words.filter { $0.status == .correct }.count,
+                total: reading.referenceWordCount) {
+                trend.append(point)
+            }
+        }
+        func ranked(_ counts: [String: Int]) -> [WeakWordStat] {
+            counts.map { WeakWordStat(word: $0.key, count: $0.value) }
+                .sorted { $0.count == $1.count ? $0.word < $1.word : $0.count > $1.count }
+        }
+        weakWords = ranked(weak)
+        observations = ranked(unclear)
+        points = trend.sorted { $0.date < $1.date }
+    }
+
+    init(records: [MistakeRecord]) {
+        homeworkCount = records.filter { $0.kind == .homework }.count
+        entries = records.filter { $0.kind == .speaking }.map(ReadingHistoryEntry.init(record:))
+        weakWords = MistakeReportBuilder.weakWords(from: records)
+        observations = MistakeReportBuilder.observations(from: records)
+        points = records.filter { $0.kind == .speaking && $0.isScored }
+            .sorted { $0.createdAt < $1.createdAt }
+            .compactMap { ReadingPoint(id: $0.id, date: $0.createdAt, correct: $0.confirmedCorrectCount,
+                                total: $0.referenceWordCount) }
+    }
+
+    var suggestion: String? {
+        if let first = weakWords.first {
+            return "一起听一遍 \(first.word)，再请孩子把原句读一遍。"
+        }
+        if !observations.isEmpty {
+            return "有些词没听清，可以找个安静的地方再读一次。"
+        }
+        return nil
+    }
+}

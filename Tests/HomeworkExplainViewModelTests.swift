@@ -1,3 +1,4 @@
+import SwiftData
 import Testing
 import UIKit
 @testable import EnglishCoach
@@ -377,5 +378,93 @@ extension HomeworkExplainViewModelTests {
         vm.saveToMistakeBook()
         #expect(saver.savedHomework.map(\.question) == ["A", "B"])
         #expect(saver.savedHomework.map(\.explanation) == ["解 A", "解 B"])
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test func unavailableLibraryStillExplains() async {
+        let library = HomeworkLibrary(provider: { throw TestRecognitionError() })
+        let vm = makeViewModel {
+            StubLLMClient(stream: AsyncThrowingStream { stream in
+                stream.yield("本次讲解")
+                stream.finish()
+            })
+        }
+        vm.questionText = "Hello"
+        vm.startExplanation(in: library)
+        await waitUntil { vm.phase == .finished }
+        #expect(vm.saveWarning != nil)
+        #expect(vm.explanation == "本次讲解")
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test func firstOpenUsesOCRThenReusesConfirmedQuestion() async throws {
+        let entry = HomeworkEntry(question: "一般现在时填空", sampleID: "sample-01")
+        let vm = makeViewModel { throw LLMError.missingConfiguration }
+        vm.open(entry)
+        await waitUntil { vm.phase == .editing }
+        #expect(vm.questionText == "She goes to school.")
+        #expect(vm.selectedImage != nil)
+        let stored = HomeworkEntry(question: "Confirmed text")
+        vm.open(stored)
+        #expect(vm.questionText == stored.question && vm.selectedImage == nil)
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test func editCategoryBeforeSubmission() async throws {
+        let library = HomeworkLibrary(provider: {
+            try HomeworkLibrary.container(configuration: .init(isStoredInMemoryOnly: true))
+        })
+        let vm = makeViewModel(recognition: .success("Fill in the blank.")) { throw LLMError.missingConfiguration }
+        let entry = try #require(library.entries.first)
+        vm.open(entry)
+        await waitUntil { vm.phase == .editing }
+        #expect(vm.displayedKind == .fill)
+        vm.chooseKind(.choice)
+        vm.questionText = "Translate into English."
+        #expect(vm.displayedKind == .choice)
+        vm.cancelAll()
+        #expect(entry.manualKind == nil)
+        vm.loadImage(makeImage())
+        await waitUntil { vm.phase == .editing }
+        #expect(vm.manualKind == nil && vm.displayedKind == .fill)
+        vm.chooseKind(.other)
+        vm.chooseKind(nil)
+        vm.questionText = "What?"
+        #expect(vm.displayedKind == .unknown)
+        vm.startExplanation(in: library)
+        #expect(library.entries.first?.kind == .unknown)
+        #expect(vm.errorMessage == LLMError.missingConfiguration.errorDescription)
+        vm.chooseKind(.reading)
+        vm.startExplanation(in: library)
+        #expect(library.entries.first?.manualKind == .reading)
+        #expect(library.entries.count == 4)
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test("讲题仅完整成功才计数，部分失败与取消不计数")
+    func learningCounts() async {
+        let history = LearningHistory(samples: CustomSampleStore(), configuration: .init(isStoredInMemoryOnly: true))
+        for index in 0...2 {
+            let stream = AsyncThrowingStream<String, Error> { continuation in
+                continuation.yield("讲解")
+                if index == 0 { continuation.finish() }
+                if index == 1 { continuation.finish(throwing: TestRecognitionError()) }
+            }
+            let vm = HomeworkExplainViewModel(textRecognizer: StubRecognizer(result: .success("Hello")),
+                llmProvider: { StubLLMClient(stream: stream) }, history: history)
+            vm.loadImage(makeImage())
+            await waitUntil { vm.phase == .editing }
+            vm.startExplanation()
+            if index == 2 {
+                await waitUntil { !vm.explanation.isEmpty }
+                vm.stopExplanation()
+            }
+            await waitUntil { vm.phase == .finished }
+            #expect(history.report.homeworkCount == 1)
+        }
     }
 }

@@ -14,6 +14,25 @@ final class HomeworkExplainViewModel {
 
     var phase: Phase = .idle
     var selectedImage: UIImage?
+    private var entryID: UUID?
+    private var priorManualKind: HomeworkKind?
+    private var choice: HomeworkLibrary.Choice = .unchanged
+
+    var manualKind: HomeworkKind? {
+        switch choice {
+        case .unchanged: priorManualKind
+        case .manual(let value): value
+        case .automatic: nil
+        }
+    }
+
+    var displayedKind: HomeworkKind { manualKind ?? HomeworkKind.suggest(questionText) }
+
+    func chooseKind(_ kind: HomeworkKind?) {
+        choice = kind.map(HomeworkLibrary.Choice.manual) ?? .automatic
+    }
+
+    private(set) var saveWarning: String?
     var questionText: String = "" {
         didSet {
             guard let explainedQuestion, trimmedQuestionText != explainedQuestion else { return }
@@ -33,6 +52,8 @@ final class HomeworkExplainViewModel {
 
     private let textRecognizer: TextRecognizing
     private let llmProvider: () throws -> LLMStreaming
+    private let history: LearningHistory?
+    private(set) var pendingHistoryID: UUID?
     private let mistakeBook: (any MistakeBookSaving)?
     private var recognizeTask: Task<Void, Never>?
     private var explainTask: Task<Void, Never>?
@@ -43,11 +64,13 @@ final class HomeworkExplainViewModel {
             let configuration = try LLMConfiguration.loadFromBundle()
             return OpenAICompatibleLLMClient(configuration: configuration)
         },
-        mistakeBook: (any MistakeBookSaving)? = nil
+        mistakeBook: (any MistakeBookSaving)? = nil,
+        history: LearningHistory? = nil
     ) {
         self.textRecognizer = textRecognizer
         self.llmProvider = llmProvider
         self.mistakeBook = mistakeBook
+        self.history = history
     }
 
     var trimmedQuestionText: String {
@@ -74,6 +97,7 @@ final class HomeworkExplainViewModel {
     }
 
     private func resetExplanation() {
+        pendingHistoryID = nil
         cancelRequest()
         speaker.stop()
         explainedQuestion = nil
@@ -83,7 +107,31 @@ final class HomeworkExplainViewModel {
         isSavedToMistakeBook = false
     }
 
-    func loadImage(_ image: UIImage) {
+    func open(_ entry: HomeworkEntry) {
+        if let sampleID = entry.sampleID,
+           let sample = HomeworkSamples.all.first(where: { $0.id == sampleID }),
+           let image = HomeworkSamples.image(for: sample) {
+            loadImage(image, entryID: entry.id)
+            priorManualKind = entry.manualKind
+            return
+        }
+        recognizeTask?.cancel()
+        resetExplanation()
+        entryID = entry.id
+        priorManualKind = entry.manualKind
+        choice = .unchanged
+        saveWarning = nil
+        selectedImage = nil
+        questionText = entry.sampleID == nil ? entry.question : ""
+        phase = .editing
+        if entry.sampleID != nil { errorMessage = "图片无法打开，请手动输入题目。" }
+    }
+
+    func loadImage(_ image: UIImage, entryID: UUID? = nil) {
+        self.entryID = entryID
+        priorManualKind = nil
+        choice = .unchanged
+        saveWarning = nil
         recognizeTask?.cancel()
         resetExplanation()
         selectedImage = image
@@ -123,13 +171,24 @@ final class HomeworkExplainViewModel {
         }
     }
 
-    func startExplanation() {
+    func startExplanation(in library: HomeworkLibrary? = nil) {
         let trimmed = trimmedQuestionText
         guard !trimmed.isEmpty else {
             errorMessage = "请先输入或确认题目文本。"
             return
         }
         guard phase != .explaining, phase != .recognizing else { return }
+
+        if let library {
+            if let savedID = library.submit(trimmed, editing: entryID, choice: choice) {
+                entryID = savedID
+                priorManualKind = library.entries.first { $0.id == savedID }?.manualKind
+                choice = .unchanged
+                saveWarning = nil
+            } else {
+                saveWarning = "题目未保存到本机，本次仍可讲解。"
+            }
+        }
 
         let client: LLMStreaming
         do {
@@ -158,12 +217,26 @@ final class HomeworkExplainViewModel {
                     guard self.requestID == id else { return }
                     self.explanation += chunk
                 }
+                guard self.requestID == id, !Task.isCancelled,
+                      !self.explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                self.pendingHistoryID = id
+                self.retryHistory()
             } catch is CancellationError {
                 return
             } catch {
                 guard self.requestID == id else { return }
                 self.errorMessage = (error as? LocalizedError)?.errorDescription ?? "讲解生成失败，请稍后重试。"
             }
+        }
+    }
+
+    func retryHistory() {
+        guard let id = pendingHistoryID else { return }
+        do {
+            try history?.recordHomework(id: id)
+            pendingHistoryID = nil
+        } catch {
+            // 保留请求标识，界面可重试，无需重新请求讲解。
         }
     }
 
