@@ -31,6 +31,9 @@ struct SSEDecoder {
             throw LLMError.decoding(error.localizedDescription)
         }
 
+        if let reason = chunk.choices.first?.finishReason, reason != "stop" {
+            throw LLMError.network("内容没有完整生成，请重试。")
+        }
         guard let content = chunk.choices.first?.delta.content, !content.isEmpty else {
             return []
         }
@@ -40,6 +43,11 @@ struct SSEDecoder {
     private struct StreamChunk: Decodable {
         struct Choice: Decodable {
             let delta: Delta
+            let finishReason: String?
+            enum CodingKeys: String, CodingKey {
+                case delta
+                case finishReason = "finish_reason"
+            }
         }
 
         struct Delta: Decodable {

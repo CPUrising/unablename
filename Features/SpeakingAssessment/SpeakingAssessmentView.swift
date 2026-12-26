@@ -3,6 +3,8 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct SpeakingAssessmentView: View {
+    @Environment(LearningFolderStore.self) private var folders
+    @State private var folderRequest: FolderRequest?
     @State private var viewModel: SpeakingAssessmentViewModel
     @State private var importViewModel: CustomSampleImportViewModel
     @State private var showingDetail = false
@@ -40,6 +42,7 @@ struct SpeakingAssessmentView: View {
                         .font(CoachTheme.note).foregroundStyle(CoachTheme.muted)
                     if let warning = viewModel.storageWarning { storageWarningBanner(warning) }
                     if let error = viewModel.errorMessage { errorBanner(error) }
+                    FolderManagerButton(request: $folderRequest)
                     Text("我的句子 · \(viewModel.samples.count)").font(CoachTheme.action)
                         .padding(.top, CoachTheme.Space.small)
                     ForEach(viewModel.samples) { sample in
@@ -51,6 +54,7 @@ struct SpeakingAssessmentView: View {
             .background(CoachTheme.canvas)
             .foregroundStyle(CoachTheme.ink)
             .navigationTitle("口语跟读")
+            .sheet(item: $folderRequest) { FolderBrowser(request: $0) }
             .navigationDestination(isPresented: $showingDetail) { readingDetail }
             .onChange(of: showingDetail) { _, _ in
                 viewModel.errorMessage = nil
@@ -131,7 +135,9 @@ struct SpeakingAssessmentView: View {
                             Task { await viewModel.startRecording() }
                         }
                         fileImportSection
-                        Button("放弃本次朗读", action: viewModel.cancelAll)
+                        Button(action: viewModel.cancelAll) {
+                            Text("放弃本次朗读").frame(minHeight: 44)
+                        }
                     } else if viewModel.isProcessing {
                         CoachFeedback.loading("正在检查录音、识别朗读并计算评分…")
                     } else if let assessment = viewModel.assessment {
@@ -215,6 +221,7 @@ struct SpeakingAssessmentView: View {
                         .font(.body)
                         .foregroundStyle(isSelected ? CoachTheme.accent : CoachTheme.muted)
                         .padding(.top, 1)
+                        .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text(sample.text)
@@ -223,24 +230,29 @@ struct SpeakingAssessmentView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                         audioMetaLabel(sample)
+                        MaterialPath(key: .reading(sample.id))
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-            if sample.customID != nil {
-                Button(role: .destructive) {
-                    pendingDeleteSample = sample
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
+            Menu {
+                Button("选择文件夹", systemImage: "folder") {
+                    folderRequest = .assign(.reading(sample.id))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("删除 \(sample.fileName)")
+                .disabled(!folders.available)
+                if sample.customID != nil {
+                    Button("删除素材", systemImage: "trash", role: .destructive) {
+                        pendingDeleteSample = sample
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+                    .frame(width: 44, height: 44)
             }
+            .accessibilityLabel("管理跟读素材，\(sample.fileName)")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,7 +330,8 @@ struct SpeakingAssessmentView: View {
                     viewModel.isPlayingUserAudio ? "停止播放我的音频" : "播放我的音频",
                     systemImage: viewModel.isPlayingUserAudio ? "stop.circle" : "play.circle"
                 )
-                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered)
         }

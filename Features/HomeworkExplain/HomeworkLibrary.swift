@@ -1,13 +1,40 @@
 import Foundation
+import UIKit
 import Observation
 import SwiftData
+
+struct ExplanationVersion: Codable, Identifiable, Equatable {
+    let id: UUID
+    let completedAt: Date
+    let question: String
+    let usedImage: Bool
+    let text: String
+
+    var mode: String { usedImage ? "图文讲解" : "文字讲解" }
+}
 
 @Model
 final class HomeworkEntry {
     @Attribute(.unique) var id: UUID
     var question: String
     var sampleID: String?
+    @Attribute(.externalStorage) var worksheetImage: Data?
+    @Attribute(.externalStorage) var explanationData: Data?
+    var separateImage: Bool?
     var submitted: Date
+
+    func versions() throws -> [ExplanationVersion] {
+        guard let explanationData else { return [] }
+        return try JSONDecoder().decode([ExplanationVersion].self, from: explanationData)
+    }
+
+    func combine(_ incoming: [ExplanationVersion]) throws {
+        guard !incoming.isEmpty else { return }
+        var ids = Set<UUID>()
+        let all = try (incoming + versions()).filter { ids.insert($0.id).inserted }
+            .sorted { $0.completedAt > $1.completedAt }
+        explanationData = try JSONEncoder().encode(all)
+    }
     var category: String?
     var manuallyClassified: Bool?
 
@@ -32,6 +59,7 @@ final class HomeworkEntry {
 
 @Model
 final class HomeworkInitialization {
+    var importedWorksheet: String?
     var initializedAt: Date
     init() { initializedAt = .now }
 }
@@ -41,15 +69,17 @@ final class HomeworkLibrary {
     private(set) var entries: [HomeworkEntry] = []
     private(set) var warning: String?
     private var context: ModelContext?
+    private let folders: LearningFolderStore?
     private let commit: (ModelContext) throws -> Void
 
     nonisolated static func container(configuration: ModelConfiguration) throws -> ModelContainer {
         try ModelContainer(for: HomeworkEntry.self, HomeworkInitialization.self, configurations: configuration)
     }
 
-    init(provider: () throws -> ModelContainer = {
+    init(folders: LearningFolderStore? = nil, provider: () throws -> ModelContainer = {
         try HomeworkLibrary.container(configuration: ModelConfiguration("HomeworkLibrary", cloudKitDatabase: .none))
     }, commit: @escaping (ModelContext) throws -> Void = { try $0.save() }) {
+        self.folders = folders
         self.commit = commit
         do {
             let db = ModelContext(try provider())
@@ -64,6 +94,7 @@ final class HomeworkLibrary {
             }
             entries = try Self.fetch(db)
             context = db
+            folders?.synchronize { $0.reconcile(homework: Set(entries.map(\.id))) }
         } catch {
             context = nil
             warning = "题库暂时不可用，仍可拍照或从相册选题讲解。"
@@ -100,13 +131,30 @@ final class HomeworkLibrary {
     func delete(id: UUID) {
         guard let context, let index = entries.firstIndex(where: { $0.id == id }) else { return }
         context.delete(entries[index])
-        if persist(context) { entries.remove(at: index) }
+        if persist(context) {
+            entries.remove(at: index)
+            folders?.synchronize { $0.reconcile(homework: Set(entries.map(\.id))) }
+        }
     }
 
     func reclassify(id: UUID, as choice: HomeworkKind?) {
         guard let context, let entry = entries.first(where: { $0.id == id }) else { return }
         entry.classify(choice)
         _ = persist(context)
+    }
+
+    func saveVersion(_ version: ExplanationVersion, for id: UUID) -> Bool {
+        guard let context, let entry = entries.first(where: { $0.id == id }),
+              entry.question == version.question,
+              !version.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        do {
+            if try entry.versions().contains(where: { $0.id == version.id }) { return true }
+            try entry.combine([version])
+            return persist(context)
+        } catch {
+            warning = "无法读取之前的讲解，已保留原始记录。"
+            return false
+        }
     }
 
     enum Choice: Equatable {
@@ -116,11 +164,15 @@ final class HomeworkLibrary {
     }
 
     @discardableResult
-    func submit(_ text: String, editing id: UUID? = nil, choice: Choice = .unchanged) -> UUID? {
+    func submit(_ text: String, editing id: UUID? = nil, choice: Choice = .unchanged, usingImage: Bool = false) -> UUID? {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let context, !question.isEmpty else { return nil }
         let original = entries.first { $0.id == id }
-        let match = entries.first { $0.sampleID == nil && $0.question == question }
+        // 相同文字可以对应不同插图，保留各自的题目身份。
+        let separate = usingImage || original?.separateImage == true || original?.worksheetImage != nil
+        let match = !separate ? entries.first {
+            $0.sampleID == nil && $0.worksheetImage == nil && $0.separateImage != true && $0.question == question
+        } : nil
         let entry = match ?? original ?? HomeworkEntry(question: question)
         let remaining = entries.filter { $0 !== entry && $0 !== original }
         let manual: HomeworkKind?
@@ -130,13 +182,79 @@ final class HomeworkLibrary {
         case .unchanged: manual = match?.manualKind ?? original?.manualKind
         }
         if match == nil && original == nil { context.insert(entry) }
-        if let original, original !== entry { context.delete(original) }
+        if let original, original !== entry {
+            do {
+                try entry.combine(original.versions())
+            } catch {
+                warning = "合并讲解失败，原题和讲解已保留。"
+                return nil
+            }
+            context.delete(original)
+        }
+        if usingImage { entry.separateImage = true }
         entry.question = question
         entry.sampleID = nil
         entry.classify(manual)
         entry.submitted = .now
         guard persist(context) else { return nil }
         entries = [entry] + remaining
+        if let id, original != nil, id != entry.id {
+            folders?.synchronize { $0.mergeHomework(from: id, into: entry.id) }
+        }
         return entry.id
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+struct WorksheetPack: Codable {
+    struct Item: Codable {
+        let id: UUID
+        let question: String
+        let kind: String
+        let image: Data
+    }
+    let id: String
+    let items: [Item]
+}
+
+extension HomeworkLibrary {
+    func importLocalWorksheet() {
+        let url = URL.documentsDirectory.appendingPathComponent("worksheet.json")
+        do {
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            try importWorksheet(data)
+            try? FileManager.default.removeItem(at: url)
+        } catch {
+            warning = "试卷导入未完成，请检查本地题包。原题库仍可使用。"
+        }
+    }
+
+    func importWorksheet(_ data: Data) throws {
+        guard let context, data.count <= 24000000,
+              let state = try context.fetch(FetchDescriptor<HomeworkInitialization>()).first else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let pack = try JSONDecoder().decode(WorksheetPack.self, from: data)
+        guard !pack.id.isEmpty, pack.items.count == 7 else { throw CocoaError(.fileReadCorruptFile) }
+        guard state.importedWorksheet != pack.id else { return }
+        var ids = Set(entries.map(\.id))
+        let rows = try pack.items.enumerated().map { index, item -> HomeworkEntry in
+            guard ids.insert(item.id).inserted, !item.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let kind = HomeworkKind(rawValue: item.kind), item.image.count <= 4000000,
+                  let image = UIImage(data: item.image), image.size.width <= 4096, image.size.height <= 4096 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let row = HomeworkEntry(question: item.question, sampleID: "worksheet-\(item.id)",
+                                    submitted: Date(timeIntervalSince1970: Double(pack.items.count - index)))
+            row.id = item.id
+            row.worksheetImage = item.image
+            row.classify(kind)
+            return row
+        }
+        rows.forEach { context.insert($0) }
+        state.importedWorksheet = pack.id
+        guard persist(context) else { throw CocoaError(.fileWriteUnknown) }
+        entries = rows + entries
+    }
+}
+#endif

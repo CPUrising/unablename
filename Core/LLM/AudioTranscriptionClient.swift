@@ -38,7 +38,7 @@ struct AudioTranscriptionConfiguration: Equatable {
 
     init(infoDictionary: [String: Any]) throws {
         let baseURLString = Self.value(forKey: "LLMBaseURL", in: infoDictionary)
-        let apiKey = Self.value(forKey: "LLMAPIKey", in: infoDictionary)
+        let apiKey = Self.value(forKey: "LLMAudioAPIKey", in: infoDictionary)
         let model = Self.value(forKey: "LLMAudioModel", in: infoDictionary)
 
         guard let url = URL(string: baseURLString),

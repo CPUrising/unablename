@@ -28,7 +28,7 @@ struct OpenAICompatibleLLMClient: LLMStreaming, LLMChatStreaming {
         self.session = session
     }
 
-    /// 模拟器固定直连：本机系统代理会让网关判定为非校内网络并返回 403「当前网络环境不支持」
+    /// 模拟器对话请求沿用直连设置
     static func makeDefaultConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
         #if targetEnvironment(simulator)
@@ -77,9 +77,9 @@ struct OpenAICompatibleLLMClient: LLMStreaming, LLMChatStreaming {
                             }
                         }
                     }
-                    continuation.finish()
+                    throw LLMError.network("响应提前中断，请重试。")
                 } catch is CancellationError {
-                    continuation.finish()
+                    continuation.finish(throwing: CancellationError())
                 } catch {
                     if Task.isCancelled {
                         continuation.finish()
@@ -106,7 +106,7 @@ struct OpenAICompatibleLLMClient: LLMStreaming, LLMChatStreaming {
             model: configuration.model,
             stream: true,
             temperature: 0.3,
-            messages: messages.map { ChatCompletionRequest.Message(role: $0.role.rawValue, content: $0.content) }
+            messages: messages.map { ChatCompletionRequest.Message(message: $0) }
         )
         guard let data = try? JSONEncoder().encode(body) else { return nil }
         request.httpBody = data
@@ -125,8 +125,23 @@ struct OpenAICompatibleLLMClient: LLMStreaming, LLMChatStreaming {
 
     private struct ChatCompletionRequest: Encodable {
         struct Message: Encodable {
-            let role: String
-            let content: String
+            let message: LLMMessage
+            private enum Keys: String, CodingKey { case role, content }
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: Keys.self)
+                try container.encode(message.role.rawValue, forKey: .role)
+                guard let jpeg = message.jpeg else {
+                    try container.encode(message.content, forKey: .content)
+                    return
+                }
+                var parts = container.nestedUnkeyedContainer(forKey: .content)
+                try parts.encode(["type": "text", "text": message.content])
+                try parts.encode(ImagePart(image_url: ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]))
+            }
+            private struct ImagePart: Encodable {
+                let type = "image_url"
+                let image_url: [String: String]
+            }
         }
 
         let model: String

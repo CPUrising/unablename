@@ -193,3 +193,26 @@ struct LLMClientTests {
         }
     }
 }
+
+extension LLMClientTests {
+    @Test("连接提前结束或模型截断不能当作完整回复")
+    func rejectIncompleteStream() async throws {
+        MockURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                            headerFields: ["Content-Type": "text/event-stream"])!
+            return (response, Data("data: {\"choices\":[{\"delta\":{\"content\":\"部分\"}}]}\n\n".utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+        var partial = ""
+        do {
+            for try await chunk in makeClient().streamExplanation(for: "A") { partial += chunk }
+            Issue.record("未检测到中断")
+        } catch is LLMError {
+            #expect(partial == "部分")
+        }
+        var decoder = SSEDecoder()
+        #expect(throws: LLMError.self) {
+            try decoder.decode(line: #"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"#)
+        }
+    }
+}

@@ -28,6 +28,8 @@ struct SpeakingSample: Identifiable, Equatable {
         self.duration = duration
     }
 
+    static func customKey(_ id: UUID) -> String { "custom-\(id.uuidString)" }
+
     init(
         customID: UUID,
         text: String,
@@ -35,7 +37,7 @@ struct SpeakingSample: Identifiable, Equatable {
         fileName: String,
         duration: TimeInterval? = nil
     ) {
-        self.id = "custom-\(customID.uuidString)"
+        self.id = Self.customKey(customID)
         self.text = text
         self.source = .custom(audioURL: audioURL)
         self.customID = customID

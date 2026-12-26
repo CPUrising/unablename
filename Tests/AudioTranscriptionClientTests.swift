@@ -178,7 +178,7 @@ struct AudioTranscriptionClientTests {
     func configurationRequiresAudioModel() throws {
         let base: [String: Any] = [
             "LLMBaseURL": "https://api.example.com/v1",
-            "LLMAPIKey": "sk-real",
+            "LLMAudioAPIKey": "sk-real",
         ]
         #expect(throws: AudioTranscriptionError.notConfigured) {
             _ = try AudioTranscriptionConfiguration(infoDictionary: base)
@@ -187,7 +187,7 @@ struct AudioTranscriptionClientTests {
             _ = try AudioTranscriptionConfiguration(infoDictionary: base.merging(["LLMAudioModel": "$(LLM_AUDIO_MODEL)"]) { _, new in new })
         }
         #expect(throws: AudioTranscriptionError.notConfigured) {
-            _ = try AudioTranscriptionConfiguration(infoDictionary: base.merging(["LLMAudioModel": "whisper-1", "LLMAPIKey": "your_api_key_here"]) { _, new in new })
+            _ = try AudioTranscriptionConfiguration(infoDictionary: base.merging(["LLMAudioModel": "whisper-1", "LLMAudioAPIKey": "your_api_key_here"]) { _, new in new })
         }
 
         let configuration = try AudioTranscriptionConfiguration(
@@ -202,7 +202,7 @@ struct AudioTranscriptionClientTests {
     func customEndpointConfiguration() throws {
         let info: [String: Any] = [
             "LLMBaseURL": "https://agi.tongji.edu.cn/v1",
-            "LLMAPIKey": "sk-real",
+            "LLMAudioAPIKey": "sk-real",
             "LLMAudioModel": "Whisper",
             "LLMAudioEndpoint": "https://agi.tongji.edu.cn/nonstandard/asr/whisper",
         ]
@@ -226,7 +226,7 @@ struct AudioTranscriptionClientTests {
     func endpointFallsBackToBaseURL() throws {
         let base: [String: Any] = [
             "LLMBaseURL": "https://api.example.com/v1",
-            "LLMAPIKey": "sk-real",
+            "LLMAudioAPIKey": "sk-real",
             "LLMAudioModel": "whisper-1",
         ]
         let fallback = try AudioTranscriptionConfiguration(infoDictionary: base)
@@ -250,5 +250,19 @@ struct AudioTranscriptionClientTests {
         await #expect(throws: AudioTranscriptionError.invalidAudioFile) {
             _ = try await transcriber.transcribe(audioURL: missingURL)
         }
+    }
+}
+
+extension AudioTranscriptionClientTests {
+    @Test("对话密钥不得用于独立转写服务")
+    func separateCredentials() throws {
+        var info = ["LLMBaseURL": "https://api.deepseek.com", "LLMAPIKey": "chat-only",
+                    "LLMAudioEndpoint": "https://example.com/asr", "LLMAudioModel": "Whisper"]
+        #expect(throws: AudioTranscriptionError.notConfigured) {
+            _ = try AudioTranscriptionConfiguration(infoDictionary: info)
+        }
+        info["LLMAudioAPIKey"] = "audio-only"
+        let audio = try AudioTranscriptionConfiguration(infoDictionary: info)
+        #expect(audio.apiKey == "audio-only")
     }
 }

@@ -41,6 +41,7 @@ extension HomeworkLibraryTests {
         #expect(library.entries.map(\.id) == [id])
         let entry = try #require(library.entries.first)
         #expect(entry.question == "Fill in the blank" && entry.submitted == date)
+        #expect(try entry.versions().isEmpty)
         #expect(entry.kind == .fill && entry.manualKind == nil)
     }
 }

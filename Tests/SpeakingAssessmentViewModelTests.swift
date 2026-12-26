@@ -1477,14 +1477,24 @@ extension SpeakingAssessmentViewModelTests {
         let (samples, root) = makeCustomStore()
         defer { try? FileManager.default.removeItem(at: root) }
         let history = LearningHistory(samples: samples, configuration: .init(isStoredInMemoryOnly: true))
+        let player = MockUserAudioPlayer()
         let vm = SpeakingAssessmentViewModel(
             speechRecognizer: MockSpeechRecognizer(results: Array(repeating: .success(
                 SpeechTranscript(text: "I usually go to school by bike.")), count: 2)),
-            userAudioPlayer: MockUserAudioPlayer(), advisorProvider: { throw LLMError.missingConfiguration },
+            userAudioPlayer: player, advisorProvider: { throw LLMError.missingConfiguration },
             history: history)
         let url = try #require(SpeakingSamples.all.first?.demoAudioURL())
         await vm.importAudioFile(from: url)
+        let pending = try #require(vm.userAudioURL)
+        vm.toggleUserAudioPlayback()
+        #expect(player.isPlaying)
+        let lateCallback = try #require(player.callback)
         vm.cancelAll()
+        lateCallback(true)
+        vm.confirmReading()
+        #expect(!player.isPlaying && vm.phase == .ready && !vm.hasUserAudio)
+        #expect(!FileManager.default.fileExists(atPath: pending.path))
+        #expect(vm.attempts.isEmpty && history.report.speakingCount == 0)
         for n in 1...2 {
             await vm.importAudioFile(from: url)
             #expect(history.report.speakingCount == n - 1)

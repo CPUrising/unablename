@@ -12,3 +12,6 @@ audio-test/
 
 # macOS
 .DS_Store
+
+# 本地用户附件与试卷题图
+.codex-attachments/

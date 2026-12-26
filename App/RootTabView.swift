@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootTabView: View {
     @State private var history = LearningHistory(samples: CustomSampleStore())
+    @Environment(LearningFolderStore.self) private var folders
     @Bindable var router: AppRouter
     @Environment(MistakeBookStore.self) private var mistakeStore
 
@@ -29,5 +30,8 @@ struct RootTabView: View {
                 .tag(AppTab.mistakeBook)
         }
         .tint(CoachTheme.accent)
+        .onChange(of: history.samples.records.map(\.id), initial: true) { _, _ in
+            folders.reconcileAudio(history.samples)
+        }
     }
 }

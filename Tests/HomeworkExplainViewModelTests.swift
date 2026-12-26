@@ -468,3 +468,147 @@ extension HomeworkExplainViewModelTests {
         }
     }
 }
+
+private final class ImageRequestSpy: LLMStreaming, LLMChatStreaming {
+    var sent: [LLMMessage] = []
+    func streamChat(messages: [LLMMessage]) -> AsyncThrowingStream<String, Error> {
+        sent = messages
+        return AsyncThrowingStream { continuation in
+            continuation.yield("讲解结果")
+            continuation.finish()
+        }
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test("读图需主动开启，切换后旧结果失效，文字请求不含图片")
+    func optInImageRequest() async throws {
+        let spy = ImageRequestSpy()
+        let vm = HomeworkExplainViewModel(textRecognizer: StubRecognizer(result: .success("OCR")),
+                                         llmProvider: { spy })
+        vm.loadImage(makeImage())
+        await waitUntil { vm.phase == .editing }
+        #expect(!vm.includeImage && spy.sent.isEmpty)
+        vm.questionText = "Look and choose."
+        vm.includeImage = true
+        vm.startExplanation()
+        await waitUntil { vm.phase == .finished }
+        let data = try #require(spy.sent.last?.jpeg)
+        #expect(UIImage(data: data) != nil)
+        #expect(vm.hasCurrentExplanation)
+        let config = LLMConfiguration(baseURL: URL(string: "https://example.com/v1")!, model: "test", apiKey: "test")
+        let body = try #require(OpenAICompatibleLLMClient.makeRequest(configuration: config, messages: spy.sent)?.httpBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let messages = try #require(json["messages"] as? [[String: Any]])
+        let parts = try #require(messages.last?["content"] as? [[String: Any]])
+        #expect((parts.first?["text"] as? String)?.contains("Look and choose.") == true)
+        #expect(parts.last?["type"] as? String == "image_url")
+        let image = try #require(parts.last?["image_url"] as? [String: String])
+        #expect(image["url"] == "data:image/jpeg;base64," + data.base64EncodedString())
+        vm.includeImage = false
+        #expect(!vm.hasCurrentExplanation && vm.explanation.isEmpty)
+        vm.startExplanation()
+        await waitUntil { vm.phase == .finished }
+        #expect(spy.sent.allSatisfy { $0.jpeg == nil })
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test("本地写入失败只重试保存，停止和失败保留旧讲解")
+    func localVersionRetryAndInterruption() async throws {
+        let db = try HomeworkLibraryTests().memory()
+        var saves = 0
+        let library = HomeworkLibrary(provider: { db }, commit: {
+            saves += 1
+            if saves == 2 { throw TestRecognitionError() }
+            try $0.save()
+        })
+        let stopped = AsyncThrowingStream<String, Error>.makeStream()
+        let box = ProviderBox(handlers: [
+            { StubLLMClient(stream: AsyncThrowingStream { $0.yield("完整"); $0.finish() }) },
+            { StubLLMClient(stream: stopped.stream) },
+            { StubLLMClient(stream: AsyncThrowingStream { $0.yield("断开"); $0.finish(throwing: TestRecognitionError()) }) }
+        ])
+        let vm = makeViewModel { try box.next() }
+        vm.questionText = "Test"
+        vm.startExplanation(in: library)
+        await waitUntil { vm.phase == .finished }
+        #expect(vm.pendingVersion != nil && vm.versions.isEmpty)
+        vm.retryVersion(in: library)
+        #expect(vm.pendingVersion == nil && box.callCount == 1)
+        vm.startExplanation(in: library)
+        stopped.continuation.yield("部分")
+        await waitUntil { vm.explanation == "部分" }
+        vm.stopExplanation()
+        stopped.continuation.finish()
+        vm.startExplanation(in: library)
+        await waitUntil { vm.phase == .finished }
+        #expect(vm.errorMessage != nil)
+        #expect(vm.versions.map(\.text) == ["完整"])
+        #expect(try library.entries.first?.versions().count == 1)
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test("离线回看不重新请求、不重复统计，改题后仅保留旧快照")
+    func offlineVersions() async throws {
+        let db = try HomeworkLibraryTests().memory()
+        let library = HomeworkLibrary(provider: { db })
+        let history = LearningHistory(samples: CustomSampleStore(), configuration: .init(isStoredInMemoryOnly: true))
+        let box = ProviderBox(handlers: ["第一次", "第二次"].map { text in
+            { StubLLMClient(stream: AsyncThrowingStream { $0.yield(text); $0.finish() }) }
+        })
+        let vm = HomeworkExplainViewModel(llmProvider: { try box.next() }, history: history)
+        vm.questionText = "Test"
+        for _ in 1...2 {
+            vm.startExplanation(in: library)
+            await waitUntil { vm.phase == .finished }
+        }
+        let row = try #require(library.entries.first)
+        let date = row.submitted
+        let offline = HomeworkExplainViewModel(llmProvider: { try box.next() }, history: history)
+        offline.open(row)
+        #expect(offline.lastVersion?.text == "第二次")
+        #expect(offline.versions.map(\.text) == ["第二次", "第一次"])
+        #expect(history.report.homeworkCount == 2 && box.callCount == 2 && row.submitted == date)
+        offline.questionText = "Another"
+        #expect(offline.lastVersion == nil && !offline.hasCurrentExplanation)
+        #expect(offline.versions.first?.question == "Test")
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test("照片讲解可离线回看，补选原图不自动上传，删除题目保留独立收藏")
+    func reopenPhotoVersion() async throws {
+        let db = try HomeworkLibraryTests().memory()
+        let library = HomeworkLibrary(provider: { db })
+        let spy = ImageRequestSpy()
+        let saver = MockMistakeBookSaver()
+        let vm = HomeworkExplainViewModel(textRecognizer: StubRecognizer(result: .success("Look")),
+                                         llmProvider: { spy }, mistakeBook: saver)
+        vm.loadImage(makeImage())
+        await waitUntil { vm.phase == .editing }
+        vm.includeImage = true
+        vm.startExplanation(in: library)
+        await waitUntil { vm.phase == .finished }
+        vm.saveToMistakeBook()
+        let entry = try #require(library.entries.first)
+        let id = entry.id
+        #expect(entry.worksheetImage == nil)
+        spy.sent = []
+        vm.open(entry)
+        #expect(vm.lastVersion?.usedImage == true && vm.needsOriginalImage)
+        #expect(vm.generationTitle == "仅按文字重新生成")
+        vm.reattachOriginal(makeImage())
+        #expect(vm.includeImage && !vm.needsOriginalImage && spy.sent.isEmpty)
+        #expect(vm.questionText == "Look" && vm.explanation.isEmpty)
+        vm.startExplanation(in: library)
+        await waitUntil { vm.phase == .finished }
+        #expect(vm.versions.count == 2 && library.entries.first?.id == id)
+        vm.loadImage(makeImage())
+        #expect(vm.versions.isEmpty && vm.lastVersion == nil && !vm.speaker.isSpeaking)
+        vm.cancelAll()
+        library.delete(id: id)
+        #expect(saver.savedHomework.count == 1 && saver.savedHomework.first?.question == "Look")
+    }
+}

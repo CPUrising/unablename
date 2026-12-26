@@ -127,3 +127,86 @@ extension HomeworkLibraryTests {
         #expect(HomeworkLibrary(provider: { db }).entries.count == 3)
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+import UIKit
+
+extension HomeworkLibraryTests {
+    @Test func importWrittenWorksheet() throws {
+        let db = try memory()
+        let library = HomeworkLibrary(provider: { db })
+        let count = library.entries.count
+        let png = try #require(UIGraphicsImageRenderer(size: CGSize(width: 80, height: 50)).image { _ in }.pngData())
+        func pack(bad: Bool) throws -> Data {
+            let items = (1...7).map { i in
+                WorksheetPack.Item(id: UUID(), question: "Question \(i)", kind: "选择题",
+                                   image: bad && i == 7 ? Data() : png)
+            }
+            return try JSONEncoder().encode(WorksheetPack(id: "paper", items: items))
+        }
+        let broken = try pack(bad: true)
+        #expect(throws: CocoaError.self) { try library.importWorksheet(broken) }
+        #expect(library.entries.count == count)
+        let data = try pack(bad: false)
+        try library.importWorksheet(data)
+        let first = try #require(library.entries.first)
+        #expect(library.entries.count == count + 7)
+        #expect(library.submit(first.question, editing: first.id) == first.id)
+        let vm = HomeworkExplainViewModel()
+        vm.open(first)
+        #expect(vm.selectedImage != nil && vm.questionText == "Question 1")
+        library.delete(id: first.id)
+        let reopened = HomeworkLibrary(provider: { db })
+        try reopened.importWorksheet(data)
+        #expect(reopened.entries.count == count + 6)
+        #expect(reopened.entries.filter { $0.worksheetImage != nil }.count == 6)
+    }
+}
+#endif
+
+extension HomeworkLibraryTests {
+    @Test func versionLifecycleOnDisk() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func open() -> HomeworkLibrary {
+            HomeworkLibrary(provider: {
+                try HomeworkLibrary.container(configuration: .init(url: root.appendingPathComponent("versions.store")))
+            })
+        }
+        let v1 = ExplanationVersion(id: UUID(), completedAt: .init(timeIntervalSince1970: 1),
+                                    question: "A", usedImage: false, text: "第一版")
+        let v2 = ExplanationVersion(id: UUID(), completedAt: .init(timeIntervalSince1970: 2),
+                                    question: "A", usedImage: false, text: "第二版")
+        let v3 = ExplanationVersion(id: UUID(), completedAt: .init(timeIntervalSince1970: 3),
+                                    question: "B", usedImage: false, text: "另一题")
+        do {
+            let library = open()
+            let a = try #require(library.submit("A"))
+            let b = try #require(library.submit("B"))
+            #expect(library.saveVersion(v2, for: a))
+            #expect(library.saveVersion(v1, for: a))
+            #expect(library.saveVersion(v1, for: a))
+            #expect(!library.saveVersion(v3, for: a))
+            #expect(library.saveVersion(v3, for: b))
+            #expect(library.submit("B", editing: a) == b)
+        }
+        do {
+            let library = open()
+            let entry = try #require(library.entries.first { $0.question == "B" })
+            #expect(try entry.versions() == [v3, v2, v1])
+            library.delete(id: entry.id)
+        }
+        #expect(open().entries.allSatisfy { $0.explanationData == nil })
+    }
+
+    @Test func differentImagesWithSameOCR() throws {
+        let db = try memory()
+        let library = HomeworkLibrary(provider: { db })
+        let one = try #require(library.submit("Look", usingImage: true))
+        let two = try #require(library.submit("Look", usingImage: true))
+        let text = try #require(library.submit("Look"))
+        #expect(Set([one, two, text]).count == 3)
+        #expect(library.submit("Look", editing: one, usingImage: true) == one)
+    }
+}

@@ -14,7 +14,49 @@ final class HomeworkExplainViewModel {
 
     var phase: Phase = .idle
     var selectedImage: UIImage?
+    var includeImage = false {
+        didSet {
+            guard includeImage != oldValue, explainedQuestion != nil else { return }
+            resetExplanation()
+            phase = .editing
+            needsNewExplanation = true
+        }
+    }
     private var entryID: UUID?
+    private(set) var versions: [ExplanationVersion] = []
+    private(set) var pendingVersion: ExplanationVersion?
+    private var pendingEntryID: UUID?
+
+    var lastVersion: ExplanationVersion? {
+        versions.first { $0.question == trimmedQuestionText }
+    }
+
+    private func readVersions(_ entry: HomeworkEntry) {
+        do {
+            versions = try entry.versions()
+        } catch {
+            versions = []
+            saveWarning = "暂时无法打开历史讲解，原记录已保留。"
+        }
+    }
+
+    var needsOriginalImage: Bool {
+        selectedImage == nil && versions.contains { $0.usedImage && $0.question == trimmedQuestionText }
+    }
+
+    var generationTitle: String {
+        if !includeImage && lastVersion?.usedImage == true { return "仅按文字重新生成" }
+        return lastVersion != nil || !explanation.isEmpty ? "重新生成" : "开始讲解"
+    }
+
+    func reattachOriginal(_ image: UIImage) {
+        guard needsOriginalImage, phase == .editing || phase == .finished else { return }
+        resetExplanation()
+        selectedImage = image
+        includeImage = true
+        phase = .editing
+    }
+
     private var priorManualKind: HomeworkKind?
     private var choice: HomeworkLibrary.Choice = .unchanged
 
@@ -98,6 +140,8 @@ final class HomeworkExplainViewModel {
 
     private func resetExplanation() {
         pendingHistoryID = nil
+        pendingVersion = nil
+        pendingEntryID = nil
         cancelRequest()
         speaker.stop()
         explainedQuestion = nil
@@ -121,19 +165,23 @@ final class HomeworkExplainViewModel {
         priorManualKind = entry.manualKind
         choice = .unchanged
         saveWarning = nil
-        selectedImage = nil
-        questionText = entry.sampleID == nil ? entry.question : ""
+        readVersions(entry)
+        includeImage = false
+        selectedImage = entry.worksheetImage.flatMap { UIImage(data: $0) }
+        questionText = entry.sampleID == nil || entry.worksheetImage != nil ? entry.question : ""
         phase = .editing
-        if entry.sampleID != nil { errorMessage = "图片无法打开，请手动输入题目。" }
+        if entry.sampleID != nil && selectedImage == nil { errorMessage = "图片无法打开，请手动输入题目。" }
     }
 
     func loadImage(_ image: UIImage, entryID: UUID? = nil) {
         self.entryID = entryID
+        versions = []
         priorManualKind = nil
         choice = .unchanged
         saveWarning = nil
         recognizeTask?.cancel()
         resetExplanation()
+        includeImage = false
         selectedImage = image
         questionText = ""
         phase = .recognizing
@@ -171,6 +219,29 @@ final class HomeworkExplainViewModel {
         }
     }
 
+    private func submitQuestion(in library: HomeworkLibrary) -> UUID? {
+        guard let id = library.submit(trimmedQuestionText, editing: entryID, choice: choice, usingImage: includeImage),
+              let row = library.entries.first(where: { $0.id == id }) else {
+            saveWarning = "题目未保存到本机，本次仍可讲解。"
+            return nil
+        }
+        entryID = id
+        priorManualKind = row.manualKind
+        choice = .unchanged
+        saveWarning = nil
+        readVersions(row)
+        return id
+    }
+
+    func retryVersion(in library: HomeworkLibrary) {
+        guard let version = pendingVersion, version.question == trimmedQuestionText else { return }
+        if pendingEntryID == nil { pendingEntryID = submitQuestion(in: library) }
+        guard let id = pendingEntryID, library.saveVersion(version, for: id),
+              let row = library.entries.first(where: { $0.id == id }) else { return }
+        readVersions(row)
+        pendingVersion = nil
+    }
+
     func startExplanation(in library: HomeworkLibrary? = nil) {
         let trimmed = trimmedQuestionText
         guard !trimmed.isEmpty else {
@@ -179,16 +250,7 @@ final class HomeworkExplainViewModel {
         }
         guard phase != .explaining, phase != .recognizing else { return }
 
-        if let library {
-            if let savedID = library.submit(trimmed, editing: entryID, choice: choice) {
-                entryID = savedID
-                priorManualKind = library.entries.first { $0.id == savedID }?.manualKind
-                choice = .unchanged
-                saveWarning = nil
-            } else {
-                saveWarning = "题目未保存到本机，本次仍可讲解。"
-            }
-        }
+        let savedID = library.flatMap { submitQuestion(in: $0) }
 
         let client: LLMStreaming
         do {
@@ -198,6 +260,11 @@ final class HomeworkExplainViewModel {
             return
         }
 
+        let photo = includeImage ? selectedImage : nil
+        if includeImage && (photo == nil || !(client is LLMChatStreaming)) {
+            errorMessage = "当前无法发送题图，请重新选择图片或关闭读图。"
+            return
+        }
         resetExplanation()
         explainedQuestion = trimmed
         let id = UUID()
@@ -213,12 +280,35 @@ final class HomeworkExplainViewModel {
                 }
             }
             do {
-                for try await chunk in client.streamExplanation(for: trimmed) {
+                let stream: AsyncThrowingStream<String, Error>
+                if let photo, let chat = client as? LLMChatStreaming {
+                    let data = await Task.detached(priority: .userInitiated) {
+                        Self.prepareForVision(photo)
+                    }.value
+                    guard self.requestID == id, !Task.isCancelled else { return }
+                    guard let data, let messages = HomeworkPrompt.makeMessages(questionText: trimmed, jpeg: data) else {
+                        self.errorMessage = "题图处理失败，请重新选择清晰的题图。"
+                        return
+                    }
+                    stream = chat.streamChat(messages: messages)
+                } else {
+                    stream = client.streamExplanation(for: trimmed)
+                }
+                for try await chunk in stream {
                     guard self.requestID == id else { return }
                     self.explanation += chunk
                 }
-                guard self.requestID == id, !Task.isCancelled,
-                      !self.explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                guard self.requestID == id, !Task.isCancelled else { return }
+                guard !self.explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    self.errorMessage = "没有收到讲解，请重试。"
+                    return
+                }
+                if let library {
+                    self.pendingEntryID = savedID
+                    self.pendingVersion = ExplanationVersion(id: id, completedAt: .now, question: trimmed,
+                                                             usedImage: photo != nil, text: self.explanation)
+                    if savedID != nil { self.retryVersion(in: library) }
+                }
                 self.pendingHistoryID = id
                 self.retryHistory()
             } catch is CancellationError {
@@ -227,6 +317,22 @@ final class HomeworkExplainViewModel {
                 guard self.requestID == id else { return }
                 self.errorMessage = (error as? LocalizedError)?.errorDescription ?? "讲解生成失败，请稍后重试。"
             }
+        }
+    }
+
+    nonisolated static func prepareForVision(_ image: UIImage) -> Data? {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let scale = min(image.scale, 2048 / max(size.width, size.height))
+        let target = CGSize(width: max(1, size.width * scale), height: max(1, size.height * scale))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: target, format: format).jpegData(withCompressionQuality: 0.88) { context in
+            let rect = CGRect(origin: .zero, size: target)
+            UIColor.white.setFill()
+            context.fill(rect)
+            image.draw(in: rect)
         }
     }
 

@@ -12,6 +12,8 @@ struct MistakeBookView: View {
     var infoMessage: String? = nil
     @State private var errorMessage: String?
 
+    @ScaledMetric(relativeTo: .caption) private var wordRowHeight: CGFloat = 30
+    @ScaledMetric(relativeTo: .caption) private var trendHeight: CGFloat = 160
     @State private var showingReport = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -117,10 +119,16 @@ struct MistakeBookView: View {
                     Text(sentence).fixedSize(horizontal: false, vertical: true)
                 }
                 layout {
-                    Button("已复习") { perform { try store.markReviewed(item) } }
-                        .buttonStyle(.borderedProminent)
-                    Button("已掌握") { perform { try store.markMastered(item) } }
-                        .buttonStyle(.bordered)
+                    Button { perform { try store.markReviewed(item) } } label: {
+                        Text("已复习").frame(minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("标记 \(item.displayWord) 已复习")
+                    Button { perform { try store.markMastered(item) } } label: {
+                        Text("已掌握").frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("标记 \(item.displayWord) 已掌握")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,7 +215,7 @@ struct MistakeBookView: View {
                 .chartXAxis {
                     AxisMarks(position: .bottom, values: .automatic(desiredCount: 4))
                 }
-                .frame(height: CGFloat(min(weakWords.count, Self.maxChartWords)) * 30 + 40)
+                .frame(height: CGFloat(min(weakWords.count, Self.maxChartWords)) * wordRowHeight + 40)
                 Text("读错或漏读的出现次数，同一句中重复出现会分别计数。")
                     .font(.footnote).foregroundStyle(CoachTheme.muted)
                 Text(weakWords.prefix(Self.maxChartWords).map { "\($0.word) \($0.count) 次" }.joined(separator: " · "))
@@ -259,7 +267,7 @@ struct MistakeBookView: View {
                         AxisValueLabel(format: FloatingPointFormatStyle<Double>.Percent.percent)
                     }
                 }
-                .frame(height: 160)
+                .frame(height: trendHeight)
                 Text("读对词数 ÷ 原句总词数。没听清的词包含在总词数中，不算读错。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

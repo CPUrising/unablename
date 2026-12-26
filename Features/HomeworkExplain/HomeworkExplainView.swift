@@ -2,8 +2,11 @@ import SwiftUI
 
 struct HomeworkExplainView: View {
     @Environment(HomeworkLibrary.self) private var library
+    @Environment(LearningFolderStore.self) private var folders
+    @State private var folderRequest: FolderRequest?
     @State private var viewModel: HomeworkExplainViewModel
     @State private var showingDetail = false
+    @State private var choosingOriginal = false
     @State private var pendingDeletion: UUID?
     @State private var filter: HomeworkKind?
     @State private var expanded: Set<HomeworkTimeline.Group> = []
@@ -24,6 +27,7 @@ struct HomeworkExplainView: View {
                         showingDetail = true
                     }
                     if let warning = library.warning { notice(warning) }
+                    FolderManagerButton(request: $folderRequest)
                     filterHeader(timeline)
                     if library.entries.isEmpty && library.warning == nil {
                         CoachCard {
@@ -55,6 +59,7 @@ struct HomeworkExplainView: View {
             .onChange(of: timeline.counts) { _, counts in
                 if let filter, counts[filter] == nil { self.filter = nil }
             }
+            .sheet(item: $folderRequest) { FolderBrowser(request: $0) }
             .navigationDestination(isPresented: $showingDetail) { detail }
             .confirmationDialog("从我的题目中删除？", isPresented: Binding(
                 get: { pendingDeletion != nil },
@@ -63,7 +68,7 @@ struct HomeworkExplainView: View {
                 Button("删除题目", role: .destructive) { library.delete(id: id) }
                 Button("取消", role: .cancel) {}
             } message: { _ in
-                Text("删除后无法恢复，已加入错题本的记录会保留。")
+                Text("这道题和历次讲解将一并删除。已加入错题本的记录和学习报告会保留。")
             }
         }
         .tint(CoachTheme.accent)
@@ -147,12 +152,21 @@ struct HomeworkExplainView: View {
                     Text(title).font(CoachTheme.action)
                         .multilineTextAlignment(.leading)
                         .lineLimit(3)
+                    if entry.explanationData != nil {
+                        Label("已讲解", systemImage: "clock.arrow.circlepath")
+                            .font(CoachTheme.note).foregroundStyle(CoachTheme.accent)
+                    }
+                    MaterialPath(key: .homework(entry.id))
                 }
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             Menu {
+                Button("选择文件夹", systemImage: "folder") {
+                    folderRequest = .assign(.homework(entry.id))
+                }
+                .disabled(!folders.available)
                 Menu("修改题型") {
                     kindOptions(manual: entry.manualKind) { choice in
                         library.reclassify(id: entry.id, as: choice)
@@ -195,9 +209,19 @@ struct HomeworkExplainView: View {
         @Bindable var vm = viewModel
         return ScrollView {
             VStack(alignment: .leading, spacing: CoachTheme.Space.page) {
+                if vm.needsOriginalImage && vm.phase != .explaining {
+                    CoachCard {
+                        Text("上次读图使用的照片未保存在题库。回看无需原图，再次读图请补选同一道题的照片。")
+                            .font(CoachTheme.note)
+                        CoachButton(title: "重新选择原图", emphasis: .secondary) {
+                            vm.stopSpeaking()
+                            choosingOriginal = true
+                        }
+                    }
+                }
                 if let image = vm.selectedImage {
                     Image(uiImage: image).resizable().scaledToFit()
-                        .frame(maxHeight: 180)
+                        .frame(maxHeight: 320)
                         .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: CoachTheme.buttonRadius))
                         .accessibilityLabel("题目原图")
@@ -209,17 +233,40 @@ struct HomeworkExplainView: View {
                         Menu {
                             kindOptions(manual: vm.manualKind, choose: vm.chooseKind)
                         } label: {
-                            HStack {
-                                Text(vm.manualKind == nil ? "建议题型" : "题目类型")
-                                    .foregroundStyle(CoachTheme.muted)
-                                Spacer()
-                                Text(vm.displayedKind.rawValue)
-                                Image(systemName: "chevron.up.chevron.down")
+                            ViewThatFits(in: .horizontal) {
+                                HStack {
+                                    Text(vm.manualKind == nil ? "建议题型" : "题目类型")
+                                        .foregroundStyle(CoachTheme.muted)
+                                    Spacer()
+                                    Text(vm.displayedKind.rawValue)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                }
+                                .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(vm.manualKind == nil ? "建议题型" : "题目类型")
+                                        .foregroundStyle(CoachTheme.muted)
+                                    Label(vm.displayedKind.rawValue, systemImage: "chevron.up.chevron.down")
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                             .font(CoachTheme.action)
                             .frame(minHeight: 44)
                         }
+                        .accessibilityLabel(vm.manualKind == nil ? "建议题型" : "题目类型")
+                        .accessibilityValue(vm.displayedKind.rawValue)
                         .disabled(vm.phase == .explaining)
+                        if vm.selectedImage != nil {
+                            Toggle("结合原图讲解", isOn: $vm.includeImage)
+                                .disabled(vm.phase == .explaining)
+                            Text("看图题、下划线题建议开启。")
+                                .font(CoachTheme.note).foregroundStyle(CoachTheme.muted)
+                            if vm.includeImage && vm.trimmedQuestionText.isEmpty {
+                                Button("使用读图指令") {
+                                    vm.questionText = "请识别原图中的题目，按题号逐项讲解。"
+                                    vm.errorMessage = nil
+                                }
+                            }
+                        }
                         Label("核对题目", systemImage: "pencil.line").font(CoachTheme.action)
                         TextEditor(text: $vm.questionText)
                             .font(.body)
@@ -227,7 +274,6 @@ struct HomeworkExplainView: View {
                             .frame(minHeight: 120)
                             .padding(6)
                             .background(CoachTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
-                            .disabled(vm.phase == .explaining)
                             .accessibilityLabel("题目文字，可修改")
                         if vm.needsNewExplanation {
                             Text("题目已修改，请重新讲解。").font(CoachTheme.note)
@@ -236,9 +282,14 @@ struct HomeworkExplainView: View {
                             ProgressView("正在讲解…")
                             CoachButton(title: "停止生成", emphasis: .secondary, action: vm.stopExplanation)
                         } else {
-                            Text("开始讲解会在本机保存题目文字，并把文字发送给 AI。请先删去姓名、班级等信息。")
+                            Text(vm.includeImage
+                                ? "开始讲解会把整张题图和文字发送给 AI。请确认图片和文字中没有姓名、班级等隐私信息。"
+                                : "开始讲解仅发送题目文字给 AI。请先删去姓名、班级等信息。")
                                 .font(CoachTheme.note).foregroundStyle(CoachTheme.muted)
-                            CoachButton(title: vm.explanation.isEmpty ? "开始讲解" : "重新讲解") {
+                            if let latest = vm.lastVersion {
+                                LatestExplanationLink(latest: latest)
+                            }
+                            CoachButton(title: vm.generationTitle) {
                                 vm.startExplanation(in: library)
                                 if vm.saveWarning == nil {
                                     now = .now
@@ -247,10 +298,18 @@ struct HomeworkExplainView: View {
                             }
                             .disabled(!vm.canStartExplanation)
                             .opacity(vm.canStartExplanation ? 1 : 0.55)
+                            if vm.versions.count > 1 || (!vm.versions.isEmpty && vm.lastVersion == nil) {
+                                ExplanationHistoryLink(versions: vm.versions)
+                            }
                         }
                     }
                 }
                 if let warning = vm.saveWarning { notice(warning) }
+                if vm.pendingVersion != nil {
+                    CoachButton(title: "讲解未保存，重试本地保存", emphasis: .secondary) {
+                        vm.retryVersion(in: library)
+                    }
+                }
                 if vm.pendingHistoryID != nil {
                     Button("未保存到学习报告，点此重试", action: vm.retryHistory)
                 }
@@ -274,6 +333,24 @@ struct HomeworkExplainView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(CoachTheme.canvas)
+        .sheet(isPresented: $choosingOriginal) {
+            NavigationStack {
+                ScrollView {
+                    HomeworkImagePicker { image in
+                        vm.reattachOriginal(image)
+                        choosingOriginal = false
+                    }
+                    .padding()
+                }
+                .navigationTitle("补选本题原图")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { choosingOriginal = false }
+                    }
+                }
+            }
+        }
         .navigationTitle("分步讲解")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { vm.cancelAll() }
