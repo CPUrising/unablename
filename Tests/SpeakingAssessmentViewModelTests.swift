@@ -1,0 +1,550 @@
+import Foundation
+import Testing
+@testable import EnglishCoach
+
+@MainActor
+private final class MockAudioRecorder: AudioRecording {
+    var permissionsGranted = true
+    var startError: Error?
+    var output: RecordingOutput?
+    private(set) var requestCallCount = 0
+    private(set) var startCallCount = 0
+    private(set) var stopCallCount = 0
+    private(set) var cancelCallCount = 0
+
+    func requestPermissions() async -> Bool {
+        requestCallCount += 1
+        return permissionsGranted
+    }
+
+    func start() async throws {
+        startCallCount += 1
+        if let startError { throw startError }
+    }
+
+    func stop() async -> RecordingOutput? {
+        stopCallCount += 1
+        return output
+    }
+
+    func cancel() {
+        cancelCallCount += 1
+    }
+}
+
+private final class MockSpeechRecognizer: SpeechRecognizing {
+    var authorizationGranted = true
+    private(set) var authorizationRequestCount = 0
+    private(set) var transcribeCallCount = 0
+    private var results: [Result<SpeechTranscript, Error>]
+
+    init(results: [Result<SpeechTranscript, Error>]) {
+        self.results = results
+    }
+
+    convenience init(text: String, averagePauseDuration: TimeInterval? = nil) {
+        self.init(results: [.success(SpeechTranscript(text: text, averagePauseDuration: averagePauseDuration))])
+    }
+
+    func requestAuthorization() async -> Bool {
+        authorizationRequestCount += 1
+        return authorizationGranted
+    }
+
+    func transcribe(audioURL: URL) async throws -> SpeechTranscript {
+        transcribeCallCount += 1
+        guard !results.isEmpty else {
+            throw SpeakingError.emptyTranscript
+        }
+        return try results.removeFirst().get()
+    }
+}
+
+@MainActor
+private final class MockDemoPlayer: DemonstrationPlaying {
+    var isPlaying = false
+    private(set) var playCallCount = 0
+    private(set) var stopCallCount = 0
+    private(set) var lastAudioURL: URL?
+    private(set) var lastFallbackText: String?
+
+    func play(audioURL: URL?, fallbackText: String) {
+        playCallCount += 1
+        lastAudioURL = audioURL
+        lastFallbackText = fallbackText
+        isPlaying = true
+    }
+
+    func stop() {
+        stopCallCount += 1
+        isPlaying = false
+    }
+}
+
+@MainActor
+private final class MockUserAudioPlayer: UserAudioPlaying {
+    var isPlaying = false
+    private(set) var playCallCount = 0
+    private(set) var stopCallCount = 0
+    private(set) var lastURL: URL?
+
+    func play(url: URL) {
+        playCallCount += 1
+        lastURL = url
+        isPlaying = true
+    }
+
+    func stop() {
+        stopCallCount += 1
+        isPlaying = false
+    }
+}
+
+private final class StubAdvisor: SpeakingAdvising {
+    let stream: AsyncThrowingStream<String, Error>
+
+    init(stream: AsyncThrowingStream<String, Error>) {
+        self.stream = stream
+    }
+
+    func streamAdvice(for result: SpeakingAssessmentResult) -> AsyncThrowingStream<String, Error> {
+        stream
+    }
+}
+
+@MainActor
+struct SpeakingAssessmentViewModelTests {
+    private func makeOutput(duration: TimeInterval = 3.0) -> RecordingOutput {
+        RecordingOutput(
+            url: URL(fileURLWithPath: "/tmp/speaking-mock-\(UUID().uuidString).m4a"),
+            duration: duration
+        )
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 2,
+        _ condition: @escaping () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+
+    @Test("录音、识别、评分与 AI 建议串通完成")
+    func recordsScoresAndStreamsAdvice() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let demo = MockDemoPlayer()
+        let stream = AsyncThrowingStream<String, Error> { continuation in
+            continuation.yield("AI 建议：")
+            continuation.yield("读得很棒")
+            continuation.finish()
+        }
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: demo,
+            advisorProvider: { StubAdvisor(stream: stream) }
+        )
+
+        await viewModel.startRecording()
+        #expect(viewModel.phase == .recording)
+        #expect(recorder.startCallCount == 1)
+        #expect(recorder.requestCallCount == 1)
+        #expect(demo.stopCallCount >= 1)
+
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .done }
+
+        #expect(viewModel.phase == .result)
+        #expect(viewModel.assessment?.totalScore == 100)
+        #expect(viewModel.transcript == "I usually go to school by bike.")
+        #expect(viewModel.advice == "AI 建议：读得很棒")
+        #expect(viewModel.errorMessage == nil)
+        #expect(recorder.stopCallCount == 1)
+    }
+
+    @Test("权限被拒绝时弹窗且不进入录音")
+    func permissionDeniedShowsAlert() async {
+        let recorder = MockAudioRecorder()
+        recorder.permissionsGranted = false
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "Hello"),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.isPermissionAlertPresented)
+        #expect(viewModel.errorMessage?.contains("权限") == true)
+        #expect(recorder.startCallCount == 0)
+    }
+
+    @Test("语音识别失败时提示原因且不展示分数")
+    func recognitionFailureShowsError() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let recognizer = MockSpeechRecognizer(
+            results: [.failure(SpeakingError.speechRecognitionFailed("识别服务异常"))]
+        )
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .ready && viewModel.errorMessage != nil }
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.errorMessage?.contains("语音识别失败") == true)
+    }
+
+    @Test("识别文本为空时不展示虚构分数")
+    func emptyTranscriptShowsError() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "   "),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .ready && viewModel.errorMessage != nil }
+
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.errorMessage?.contains("没有识别到有效的英语朗读") == true)
+    }
+
+    @Test("AI 未配置时回退本地建议")
+    func missingAIConfigurationFallsBackToLocalAdvice() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.assessment != nil)
+        #expect(viewModel.adviceState == .fallback)
+        #expect(viewModel.advice.contains("表现很棒"))
+    }
+
+    @Test("AI 请求失败时回退本地建议")
+    func failedAIRequestFallsBackToLocalAdvice() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let failingStream = AsyncThrowingStream<String, Error> { continuation in
+            continuation.finish(throwing: LLMError.network("连接失败"))
+        }
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { StubAdvisor(stream: failingStream) }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.adviceState == .fallback)
+        #expect(!viewModel.advice.isEmpty)
+    }
+
+    @Test("重新录音清除上一次评分与建议")
+    func retryRecordingClearsResult() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result }
+
+        viewModel.retryRecording()
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.transcript.isEmpty)
+        #expect(viewModel.advice.isEmpty)
+        #expect(viewModel.adviceState == .idle)
+        #expect(viewModel.errorMessage == nil)
+    }
+
+    @Test("示范播放、切换目标句与取消任务")
+    func demonstrationAndCancellation() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let demo = MockDemoPlayer()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "Hello"),
+            demonstrationPlayer: demo,
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        viewModel.toggleDemonstration()
+        #expect(viewModel.isPlayingDemo)
+        #expect(demo.playCallCount == 1)
+        #expect(demo.lastAudioURL != nil)
+        #expect(demo.lastFallbackText == viewModel.selectedSample.text)
+
+        viewModel.selectSample(viewModel.samples[1])
+        #expect(viewModel.selectedSample == viewModel.samples[1])
+        #expect(!viewModel.isPlayingDemo)
+        #expect(demo.stopCallCount >= 1)
+
+        await viewModel.startRecording()
+        #expect(viewModel.phase == .recording)
+
+        viewModel.cancelAll()
+        #expect(viewModel.phase == .ready)
+        #expect(recorder.cancelCallCount >= 1)
+    }
+
+    @Test("录音达到上限时自动停止并进入评分")
+    func autoStopsAtMaximumDuration() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput(duration: 0.2)
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            maxRecordingDuration: 0.2,
+            timerInterval: 0.05,
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+        await waitUntil(timeout: 3) { viewModel.phase == .result }
+
+        #expect(viewModel.phase == .result)
+        #expect(recorder.stopCallCount == 1)
+        #expect(viewModel.assessment != nil)
+    }
+
+    @Test("取消页面时中止正在生成的建议")
+    func cancelAllStopsAdviceGeneration() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let stream = AsyncThrowingStream<String, Error> { continuation in
+            continuation.yield("部分建议")
+        }
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { StubAdvisor(stream: stream) }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .loading }
+
+        viewModel.cancelAll()
+
+        #expect(viewModel.adviceState != .loading)
+        #expect(!viewModel.advice.isEmpty)
+    }
+
+    @Test("导入有效音频文件进入评分且不请求麦克风权限")
+    func importsValidAudioFile() async throws {
+        let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        let recorder = MockAudioRecorder()
+        let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: demoURL)
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.phase == .result)
+        #expect(viewModel.assessment != nil)
+        #expect(viewModel.errorMessage == nil)
+        #expect(recognizer.authorizationRequestCount == 1)
+        #expect(recognizer.transcribeCallCount == 1)
+        #expect(recorder.requestCallCount == 0)
+        #expect(recorder.startCallCount == 0)
+        #expect(recorder.stopCallCount == 0)
+    }
+
+    @Test("导入无效音频文件时提示且不进入识别")
+    func importsInvalidAudioFileShowsError() async throws {
+        let invalidURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("speaking-invalid-\(UUID().uuidString).m4a")
+        try Data("not audio".utf8).write(to: invalidURL)
+        defer { try? FileManager.default.removeItem(at: invalidURL) }
+
+        let recorder = MockAudioRecorder()
+        let recognizer = MockSpeechRecognizer(text: "Hello")
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: invalidURL)
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.errorMessage?.contains("无法作为音频读取") == true)
+        #expect(recognizer.authorizationRequestCount == 0)
+        #expect(recognizer.transcribeCallCount == 0)
+        #expect(recorder.requestCallCount == 0)
+    }
+
+    @Test("导入音频被拒绝语音识别权限时提示且不识别")
+    func importDeniedSpeechPermissionShowsAlert() async throws {
+        let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        let recorder = MockAudioRecorder()
+        let recognizer = MockSpeechRecognizer(text: "Hello")
+        recognizer.authorizationGranted = false
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: demoURL)
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.isPermissionAlertPresented)
+        #expect(viewModel.errorMessage?.contains("语音识别权限") == true)
+        #expect(recognizer.authorizationRequestCount == 1)
+        #expect(recognizer.transcribeCallCount == 0)
+        #expect(recorder.requestCallCount == 0)
+    }
+
+    @Test("文件选择取消不显示错误，失败显示无效提示")
+    func handlesFileImportFailure() {
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: MockAudioRecorder(),
+            speechRecognizer: MockSpeechRecognizer(text: "Hello"),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        viewModel.handleFileImportFailure(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+        #expect(viewModel.errorMessage == nil)
+
+        viewModel.handleFileImportFailure(NSError(domain: "test", code: 1))
+        #expect(viewModel.errorMessage?.contains("无法作为音频读取") == true)
+    }
+
+    @Test("导入后可播放与停止我的音频")
+    func playsAndStopsUserAudioAfterImport() async throws {
+        let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        let recorder = MockAudioRecorder()
+        let userPlayer = MockUserAudioPlayer()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: userPlayer,
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: demoURL)
+        await waitUntil { viewModel.phase == .result }
+
+        let audioURL = try #require(viewModel.userAudioURL)
+        #expect(viewModel.hasUserAudio)
+        #expect(FileManager.default.fileExists(atPath: audioURL.path))
+        #expect(!viewModel.isPlayingUserAudio)
+
+        viewModel.toggleUserAudioPlayback()
+        #expect(userPlayer.playCallCount == 1)
+        #expect(userPlayer.lastURL == audioURL)
+        #expect(viewModel.isPlayingUserAudio)
+
+        viewModel.toggleUserAudioPlayback()
+        #expect(userPlayer.stopCallCount >= 1)
+        #expect(!viewModel.isPlayingUserAudio)
+    }
+
+    @Test("示范朗读与我的音频互斥，重新录音清理我的音频")
+    func demonstrationExcludesUserAudioAndRetryCleansUp() async throws {
+        let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        let userPlayer = MockUserAudioPlayer()
+        let demoPlayer = MockDemoPlayer()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: MockAudioRecorder(),
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: demoPlayer,
+            userAudioPlayer: userPlayer,
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: demoURL)
+        await waitUntil { viewModel.phase == .result }
+        let audioURL = try #require(viewModel.userAudioURL)
+
+        viewModel.toggleUserAudioPlayback()
+        #expect(viewModel.isPlayingUserAudio)
+
+        viewModel.toggleDemonstration()
+        #expect(!viewModel.isPlayingUserAudio)
+        #expect(viewModel.isPlayingDemo)
+
+        viewModel.toggleUserAudioPlayback()
+        #expect(viewModel.isPlayingUserAudio)
+        #expect(!viewModel.isPlayingDemo)
+
+        viewModel.retryRecording()
+        #expect(!viewModel.hasUserAudio)
+        #expect(viewModel.userAudioURL == nil)
+        #expect(viewModel.errorMessage == nil)
+        #expect(!FileManager.default.fileExists(atPath: audioURL.path))
+        #expect(userPlayer.stopCallCount >= 1)
+    }
+
+    @Test("离开页面取消任务时清理我的音频")
+    func cancelAllCleansUserAudio() async throws {
+        let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: MockAudioRecorder(),
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: demoURL)
+        await waitUntil { viewModel.phase == .result }
+        let audioURL = try #require(viewModel.userAudioURL)
+
+        viewModel.cancelAll()
+
+        #expect(!viewModel.hasUserAudio)
+        #expect(!FileManager.default.fileExists(atPath: audioURL.path))
+    }
+}

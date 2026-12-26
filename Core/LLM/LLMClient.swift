@@ -4,22 +4,47 @@ protocol LLMStreaming {
     func streamExplanation(for questionText: String) -> AsyncThrowingStream<String, Error>
 }
 
-struct OpenAICompatibleLLMClient: LLMStreaming {
+protocol LLMChatStreaming {
+    func streamChat(messages: [LLMMessage]) -> AsyncThrowingStream<String, Error>
+}
+
+extension LLMChatStreaming {
+    func streamExplanation(for questionText: String) -> AsyncThrowingStream<String, Error> {
+        guard let messages = HomeworkPrompt.makeMessages(questionText: questionText) else {
+            return AsyncThrowingStream { continuation in
+                continuation.finish(throwing: LLMError.emptyQuestion)
+            }
+        }
+        return streamChat(messages: messages)
+    }
+}
+
+struct OpenAICompatibleLLMClient: LLMStreaming, LLMChatStreaming {
     let configuration: LLMConfiguration
     let session: URLSession
 
-    init(configuration: LLMConfiguration, session: URLSession = .shared) {
+    init(configuration: LLMConfiguration, session: URLSession = OpenAICompatibleLLMClient.makeDefaultSession()) {
         self.configuration = configuration
         self.session = session
     }
 
-    func streamExplanation(for questionText: String) -> AsyncThrowingStream<String, Error> {
+    /// 模拟器固定直连：本机系统代理会让网关判定为非校内网络并返回 403「当前网络环境不支持」
+    static func makeDefaultConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        #if targetEnvironment(simulator)
+        configuration.connectionProxyDictionary = [:]
+        #endif
+        return configuration
+    }
+
+    static func makeDefaultSession() -> URLSession {
+        URLSession(configuration: makeDefaultConfiguration())
+    }
+
+    func streamChat(messages: [LLMMessage]) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard let messages = HomeworkPrompt.makeMessages(questionText: questionText) else {
-                        throw LLMError.emptyQuestion
-                    }
                     guard let request = Self.makeRequest(configuration: configuration, messages: messages) else {
                         throw LLMError.invalidResponse
                     }

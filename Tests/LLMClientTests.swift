@@ -4,12 +4,16 @@ import Testing
 
 final class MockURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    static var lastRequest: URLRequest?
+    static var lastRequestBody: Data?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        Self.lastRequest = request
+        Self.lastRequestBody = request.httpBody ?? Self.body(from: request.httpBodyStream)
         guard let handler = Self.handler else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
@@ -25,6 +29,20 @@ final class MockURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    private static func body(from stream: InputStream?) -> Data? {
+        guard let stream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data
+    }
 }
 
 @Suite(.serialized)
@@ -40,6 +58,14 @@ struct LLMClientTests {
         )
         return OpenAICompatibleLLMClient(configuration: configuration, session: session)
     }
+
+    #if targetEnvironment(simulator)
+    @Test("模拟器下默认会话配置禁用系统代理")
+    func defaultSessionBypassesSystemProxyInSimulator() {
+        let configuration = OpenAICompatibleLLMClient.makeDefaultConfiguration()
+        #expect(configuration.connectionProxyDictionary?.isEmpty == true)
+    }
+    #endif
 
     @Test("构造请求包含端点、鉴权头与流式参数")
     func buildsRequest() throws {
@@ -90,6 +116,46 @@ struct LLMClientTests {
             chunks.append(chunk)
         }
         #expect(chunks == ["第一", "步"])
+    }
+
+    @Test("streamChat 按传入消息发起请求并流式返回")
+    func streamsArbitraryChatMessages() async throws {
+        let sse = """
+        data: {"choices":[{"delta":{"content":"Hello"}}]}
+
+        data: [DONE]
+
+        """
+        MockURLProtocol.handler = { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/event-stream"]
+            )!
+            return (response, Data(sse.utf8))
+        }
+        defer {
+            MockURLProtocol.handler = nil
+            MockURLProtocol.lastRequest = nil
+            MockURLProtocol.lastRequestBody = nil
+        }
+
+        let messages = [
+            LLMMessage(role: .system, content: "system prompt"),
+            LLMMessage(role: .user, content: "user prompt"),
+        ]
+        var chunks: [String] = []
+        for try await chunk in makeClient().streamChat(messages: messages) {
+            chunks.append(chunk)
+        }
+        #expect(chunks == ["Hello"])
+
+        let body = try #require(MockURLProtocol.lastRequestBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let sentMessages = try #require(json["messages"] as? [[String: String]])
+        #expect(sentMessages.map { $0["role"] ?? "" } == ["system", "user"])
+        #expect(sentMessages.map { $0["content"] ?? "" } == ["system prompt", "user prompt"])
     }
 
     @Test("HTTP 错误状态映射为可展示错误")

@@ -59,6 +59,63 @@
 - **WHEN** 用户开始录音
 - **THEN** 应用 SHALL 先停止示范朗读
 
+### Requirement: Provide reading audio from an existing audio file
+
+"口语跟读"页面 SHALL 支持从系统文件选择器选择已有音频文件作为朗读输入，且选择文件 SHALL 不要求麦克风权限。
+
+#### Scenario: 选择音频文件进入评测
+
+- **GIVEN** 用户在"口语跟读"页面且已选中目标句
+- **WHEN** 用户通过系统文件选择器选择一条有效音频文件
+- **THEN** 应用 SHALL 使用该文件作为朗读输入进入识别与评分流程
+- **AND** 应用 MUST NOT 请求麦克风权限或进入录音状态
+
+#### Scenario: 音频文件无效或无法读取
+
+- **GIVEN** 用户在"口语跟读"页面
+- **WHEN** 用户选择的文件无法作为音频读取
+- **THEN** 应用 SHALL 提示文件无效并允许重新选择文件或录音
+- **AND** 应用 MUST NOT 展示虚构的评分结果
+
+#### Scenario: 处理音频文件时取消
+
+- **GIVEN** 应用正在识别或评分所选音频文件
+- **WHEN** 用户离开"口语跟读"页面、切换目标句或开始新的录音
+- **THEN** 应用 SHALL 取消进行中的识别与建议生成任务并清理临时文件
+
+### Requirement: Replay user's recorded or imported audio
+
+录制或导入音频后，应用 SHALL 提供重播该音频与停止播放的操作，播放我的音频与示范朗读 SHALL 互斥。
+
+#### Scenario: 播放与停止我的音频
+
+- **GIVEN** 用户已录制或导入一段音频
+- **WHEN** 用户点击播放我的音频
+- **THEN** 应用 SHALL 播放该音频
+- **AND** 页面 SHALL 显示正在播放状态并允许停止
+- **WHEN** 用户再次点击停止
+- **THEN** 播放 SHALL 停止
+
+#### Scenario: 我的音频播放完毕
+
+- **GIVEN** 我的音频正在播放
+- **WHEN** 音频播放结束
+- **THEN** 页面 SHALL 恢复为未播放状态
+
+#### Scenario: 新的尝试或离开页面时清理音频
+
+- **GIVEN** 页面存在上一段我的音频
+- **WHEN** 用户重新录音、重新选择音频文件、切换目标句或离开"口语跟读"页面
+- **THEN** 应用 SHALL 停止播放并清理该临时音频
+- **AND** 页面 MUST NOT 再提供该音频的播放入口
+
+#### Scenario: 示范朗读与我的音频互斥
+
+- **GIVEN** 我的音频正在播放
+- **WHEN** 用户播放示范朗读或开始录音
+- **THEN** 应用 SHALL 先停止播放我的音频
+- **AND** 示范朗读正在播放时播放我的音频 SHALL 先停止示范朗读
+
 ### Requirement: Recognize recording and score
 
 停止录音后，应用 SHALL 识别英文朗读文本并基于词级文本对齐与音频流利度计算完整度、准确度、流利度与总分（0–100），同时展示逐词标注。
@@ -109,5 +166,22 @@
 #### Scenario: 停止建议生成
 
 - **GIVEN** AI 纠正建议正在生成
-- **WHEN** 用户离开页面、重新录音或切换目标句
+- **WHEN** 用户离开页面、重新录音、重新选择音频文件或切换目标句
 - **THEN** 应用 SHALL 取消建议生成
+
+### Requirement: Bypass system proxy for LLM requests in simulator
+
+应用运行在 iOS 模拟器时 SHALL 让大模型请求直连目标地址而不经过系统代理，避免因代理出口被网关拒绝而导致 AI 建议不可用。
+
+#### Scenario: 模拟器请求大模型不走系统代理
+
+- **GIVEN** 应用运行在 iOS 模拟器且大模型配置可用
+- **WHEN** 应用发起大模型请求
+- **THEN** 应用 MUST NOT 使用系统 HTTP/HTTPS/SOCKS 代理
+- **AND** 请求 SHALL 直接连接配置的 `LLMBaseURL`
+
+#### Scenario: 真实设备保持系统网络设置
+
+- **GIVEN** 应用运行在 iOS 真实设备
+- **WHEN** 应用发起大模型请求
+- **THEN** 应用 SHALL 沿用系统默认网络设置

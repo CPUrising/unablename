@@ -61,6 +61,18 @@
    - 麦克风权限用 `AVAudioApplication.requestRecordPermission`（iOS 17 API），语音识别权限用 `SFSpeechRecognizer.requestAuthorization`；两者任一拒绝时映射为 `SpeakingError.permissionDenied`，ViewModel 展示权限提示与"去设置"，不进入录音态。
    - 录音开始前停止示范播放；每次新录音或离开页面删除上一次临时文件。录音不持久化、不上传原始音频（仅文本交给 LLM）。
 
+3b. **音频文件导入（模拟器/无麦克风兜底）**
+
+   - `SpeakingAssessmentView` 增加"选择录音文件"入口，使用 SwiftUI `fileImporter`（`allowedContentTypes: [.audio]`，需 `UniformTypeIdentifiers`）。
+   - 导入流程不请求麦克风权限，仅请求语音识别权限（`SpeechRecognizing.requestAuthorization()`）；把所选文件复制到临时目录（处理 security-scoped URL），用 `AudioFileValidator`（`AVAudioPlayer`）校验可读并读取时长，然后复用与录音相同的识别、评分、建议与取消/清理流程。
+   - 无效文件提示"无法读取音频文件"并允许重选或录音，不展示虚构分数；处理中切换目标句/离开页面取消任务并删除临时副本。
+
+3c. **我的音频回放**
+
+   - 新增 `Core/Recording/UserAudioPlayer.swift`（`UserAudioPlaying` 协议 + `AVAudioPlayer` 实现：`play(url:)`、`stop()`、`isPlaying`，播放结束回调复位）。
+   - ViewModel 保存最近一次录音或导入音频的临时 URL（`userAudioURL`）直至新尝试、切换目标句或离开页面时清理；暴露 `hasUserAudio`、`isPlayingUserAudio`、`toggleUserAudioPlayback()`。
+   - 播放我的音频前停止示范朗读，播放示范朗读或开始录音前停止我的音频；播放结束自动回到未播放状态。
+
 4. **语音识别：Speech 框架 + 离线优先**
 
    - `SpeechRecognizing` 协议：`func transcribe(audioURL: URL) async throws -> SpeechTranscript`；`SpeechTranscript` 含 `text`、`averagePauseDuration: TimeInterval?`（来自 `SFSpeechRecognitionResult.speechRecognitionMetadata?.averagePauseDuration`）。
@@ -89,6 +101,12 @@
    - `LocalAdviceBuilder.build(from:)` 纯函数按顺序生成建议：漏读词 → 读错词 → 多读词 → 语速/停顿（流利度低时）→ 表现良好时的肯定与下一步建议；总能给出非空建议。
    - ViewModel 优先请求 AI 建议并流式展示；配置缺失（`LLMError.missingConfiguration`）或请求失败时改用 `LocalAdviceBuilder` 内容并设置提示"AI 建议暂不可用，已展示本地建议"。AI 提示词只含文本与分数，不含录音文件。
 
+6b. **大模型请求：模拟器固定直连（禁用系统代理）**
+
+   - 现象：本机开启系统代理（如 `127.0.0.1:12450`）时，模拟器内 `URLSession` 遵循系统代理，请求经代理出口到达网关被判定为非校内网络，返回 `403 {"error":{"code":403,"message":"当前网络环境不支持"}}`；终端 `curl` 默认不走系统代理故正常。这会触发 AI 建议回退本地建议，并提示"AI 建议暂不可用"。
+   - 处理：`OpenAICompatibleLLMClient.makeDefaultConfiguration()` 在 `#if targetEnvironment(simulator)` 下设置 `connectionProxyDictionary = [:]`；`OpenAICompatibleLLMClient` 与 `OpenAICompatibleSpeakingAdvisor` 的默认会话改用 `makeDefaultSession()`。真实设备保持系统默认网络设置。
+   - 验证：同一请求 `URLSessionConfiguration.default` 返回 403、`connectionProxyDictionary = [:]` 返回 200；`Tests/LLMClientTests.swift` 断言模拟器默认配置禁用代理（空字典）；模拟器导入 `audio-test` 音频后 AI 建议正常流式展示。
+
 7. **状态机与并发**
 
    - `SpeakingAssessmentViewModel`：`@MainActor @Observable final class`；依赖 `audioRecorder: AudioRecording`、`speechRecognizer: SpeechRecognizing`、`demonstrationPlayer: DemonstrationPlaying`（协议）、`advisorProvider: () throws -> SpeakingAdvising`；`selectedSample`、`phase`（`.ready` / `.recording` / `.processing` / `.result`）、`recordingDuration`、`transcript`、`assessment: SpeakingAssessmentResult?`、`advice`、`adviceIsFallback`、`errorMessage`、`isPlayingDemo`。
@@ -114,9 +132,9 @@
 
 ### 涉及的系统框架与权限（Info.plist 项）
 
-- 框架：SwiftUI、AVFoundation（`AVAudioRecorder`、`AVAudioPlayer`、`AVAudioSession`、`AVSpeechSynthesizer`）、Speech（`SFSpeechRecognizer`、`SFSpeechURLRecognitionRequest`）、Foundation（`URLSession`）、Observation。
+- 框架：SwiftUI、UIKit、UniformTypeIdentifiers（`UTType.audio`）、AVFoundation（`AVAudioRecorder`、`AVAudioPlayer`、`AVAudioSession`、`AVSpeechSynthesizer`）、Speech（`SFSpeechRecognizer`、`SFSpeechURLRecognitionRequest`）、Foundation（`URLSession`）、Observation。
 - Info.plist：
-  - 沿用已有 `NSMicrophoneUsageDescription`（录音）与 `NSSpeechRecognitionUsageDescription`（语音识别）中文用途文案，不新增权限键。
+  - 沿用已有 `NSMicrophoneUsageDescription`（录音）与 `NSSpeechRecognitionUsageDescription`（语音识别）中文用途文案，不新增权限键；文件导入只触发语音识别授权，不请求麦克风权限。
   - 沿用 `LLMBaseURL` / `LLMModel` / `LLMAPIKey` 配置键；真实密钥仍只在本地 `Config/Secrets.xcconfig`。
   - 权限弹窗由系统在首次请求时触发，文案已就位。
 
@@ -132,8 +150,10 @@
 - **A2**：评分是面向小学跟读反馈的启发式算法（文本对齐 + 语速/停顿），不宣称等同专业音标级评测。
 - **A3**：语音识别使用系统 Speech 框架，优先离线可用识别，否则使用系统在线识别；模拟器识别不可靠，完整闭环以真机验证为准。
 - **A4**：纠正建议复用现有 OpenAI 兼容大模型配置；未配置或失败时回退本地规则建议。
-- **A5**：录音只写入临时目录，新录音/离开页面时清理，不持久化、不上传原始音频；发往大模型的只有文本与分数。
+- **A5**：录音与导入音频只写入临时目录，保留用于结果页回放，在新录音/重新导入/切换目标句/离开页面时清理，不持久化、不上传原始音频；发往大模型的只有文本与分数。
 - **A6**：阈值（60 秒上限、80–140 wpm、2 秒停顿）为默认值，集中在评分模块常量，不改变外部评分口径的前提下可微调。
+- **A7**：模拟器麦克风/语音识别不可靠，提供从系统文件选择器导入音频文件作为替代输入；导入的音频同样走系统 Speech 识别与评分流程，不请求麦克风权限。
+- **A8**：网关 `agi.tongji.edu.cn` 为校内网关，经本机系统代理出口会被拒绝（403）；模拟器构建固定直连，真实设备不改系统网络行为。
 
 ## Risks / Trade-offs
 
@@ -142,6 +162,7 @@
 - [AVAudioSession 在播放示范与录音间切换冲突] → 开始录音前强制停止示范，录音/播放各自激活/释放会话；离开页面统一停止。
 - [录音权限/语音识别权限分别请求导致流程中断] → 开始录音前统一检查两种权限，拒绝时展示含"去设置"的弹窗且不进入录音态；已授权状态缓存于系统。
 - [AI 建议请求慢或失败阻塞体验] → 评分结果先展示，AI 建议异步流式加载；失败即切换本地建议并提示，不阻塞重录。
+- [本机系统代理导致模拟器请求被网关 403 拒绝] → 模拟器构建禁用系统代理直连；真实设备保持系统默认，如演示机开启代理需关闭或为该域名加直连规则。
 - [评分可能被极短/重复朗读刷分] → 完整度约束漏读、准确度计惩罚多读、流利度计语速与停顿；单元测试覆盖空识别/多读/慢速等边界。
 - [临时录音文件残留] → 每次新录音与 `cancelAll` 清理旧临时文件；使用固定临时目录前缀便于识别。
 

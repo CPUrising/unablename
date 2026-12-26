@@ -11,7 +11,7 @@ struct RootTabView: View {
                 }
                 .tag(AppTab.homeworkExplain)
 
-            SpeakingAssessmentPlaceholderView()
+            SpeakingAssessmentView()
                 .tabItem {
                     Label(AppTab.speakingAssessment.title, systemImage: AppTab.speakingAssessment.systemImage)
                 }
