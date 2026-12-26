@@ -1210,3 +1210,46 @@ struct SpeakingAssessmentViewModelTests {
         #expect(store.records.first?.evaluationHistory.count == 1)
     }
 }
+
+extension SpeakingAssessmentViewModelTests {
+    @Test func practiceReturnsOrRestarts() async throws {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let vm = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+        vm.startPractice()
+        #expect(!vm.isPracticePresented && vm.practicePlan == nil)
+        await vm.startRecording()
+        vm.stopRecording()
+        await waitUntil { vm.phase == .result }
+        let original = try #require(vm.assessment)
+        vm.startPractice()
+        #expect(vm.isPracticePresented && vm.practicePlan?.sentence == vm.selectedSample.text)
+        vm.finishPractice()
+        #expect(vm.assessment == original && !vm.isPracticePresented)
+        vm.startPractice()
+        vm.prepareRetake()
+        #expect(vm.phase == .ready && vm.assessment == nil && vm.practicePlan == nil)
+    }
+
+    @Test func emptyTargetBlocksPractice() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let vm = SpeakingAssessmentViewModel(
+            samples: [.init(id: "empty", text: " ", demoAudioName: "", demoAudioExtension: "m4a")],
+            audioRecorder: recorder, speechRecognizer: MockSpeechRecognizer(text: "hello"),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+        await vm.startRecording()
+        vm.stopRecording()
+        await waitUntil { vm.phase == .result }
+        #expect(vm.assessment != nil)
+        vm.startPractice()
+        #expect(!vm.canStartPractice && !vm.isPracticePresented && vm.practicePlan == nil)
+    }
+}

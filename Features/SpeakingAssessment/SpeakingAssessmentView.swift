@@ -49,8 +49,21 @@ struct SpeakingAssessmentView: View {
             }
             .navigationTitle("口语跟读")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $viewModel.isPracticePresented) {
+                if let plan = viewModel.practicePlan {
+                    PracticeView(
+                        plan: plan,
+                        demoAudioURL: viewModel.selectedSample.demoAudioURL(),
+                        onRetake: viewModel.prepareRetake,
+                        onFinish: viewModel.finishPractice
+                    )
+                }
+            }
+            .onChange(of: viewModel.isPracticePresented) { _, presented in
+                if !presented { viewModel.finishPractice() }
+            }
             .onDisappear {
-                viewModel.cancelAll()
+                if !viewModel.isPracticePresented { viewModel.cancelAll() }
                 importViewModel.cancel()
             }
             .alert("需要权限", isPresented: $viewModel.isPermissionAlertPresented) {
@@ -382,6 +395,11 @@ struct SpeakingAssessmentView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.isSavedToMistakeBook)
+            }
+
+            if viewModel.canStartPractice {
+                Button("开始练习", systemImage: "play.circle", action: viewModel.startPractice)
+                    .buttonStyle(.borderedProminent)
             }
 
             if !viewModel.transcript.isEmpty {

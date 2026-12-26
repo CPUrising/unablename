@@ -113,6 +113,32 @@ final class SpeakingAssessmentViewModel {
         needsRetryPrompt
     }
 
+    var isPracticePresented = false
+    private(set) var practicePlan: PracticePlan?
+
+    var canStartPractice: Bool {
+        assessment != nil && !selectedSample.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func startPractice() {
+        guard let assessment,
+              let plan = PracticePlanBuilder.makePlan(sentence: selectedSample.text, result: assessment) else { return }
+        demonstrationPlayer.stop()
+        userAudioPlayer.stop()
+        practicePlan = plan
+        isPracticePresented = true
+    }
+
+    func finishPractice() {
+        isPracticePresented = false
+        practicePlan = nil
+    }
+
+    func prepareRetake() {
+        finishPractice()
+        retryRecording()
+    }
+
     func selectSample(_ sample: SpeakingSample) {
         guard sample != selectedSample else { return }
         cancelAll()
