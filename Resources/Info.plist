@@ -20,6 +20,12 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LLMAPIKey</key>
+	<string>$(LLM_API_KEY)</string>
+	<key>LLMBaseURL</key>
+	<string>$(LLM_BASE_URL)</string>
+	<key>LLMModel</key>
+	<string>$(LLM_MODEL)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>用于拍摄孩子的英语作业题目，以便分步讲解。</string>
 	<key>NSMicrophoneUsageDescription</key>

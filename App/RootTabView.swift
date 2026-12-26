@@ -5,7 +5,7 @@ struct RootTabView: View {
 
     var body: some View {
         TabView(selection: $router.selectedTab) {
-            HomeworkExplainPlaceholderView()
+            HomeworkExplainView()
                 .tabItem {
                     Label(AppTab.homeworkExplain.title, systemImage: AppTab.homeworkExplain.systemImage)
                 }
