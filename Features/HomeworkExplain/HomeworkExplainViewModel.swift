@@ -14,8 +14,18 @@ final class HomeworkExplainViewModel {
 
     var phase: Phase = .idle
     var selectedImage: UIImage?
-    var questionText: String = ""
-    var explanation: String = ""
+    var questionText: String = "" {
+        didSet {
+            guard let explainedQuestion, trimmedQuestionText != explainedQuestion else { return }
+            resetExplanation()
+            phase = .editing
+            needsNewExplanation = true
+        }
+    }
+    private(set) var explanation = ""
+    private(set) var needsNewExplanation = false
+    private var explainedQuestion: String?
+    private var requestID: UUID?
     var errorMessage: String?
 
     let speaker = ExplanationSpeaker()
@@ -48,21 +58,36 @@ final class HomeworkExplainViewModel {
         (phase == .editing || phase == .finished) && !trimmedQuestionText.isEmpty
     }
 
+    var hasCurrentExplanation: Bool {
+        explainedQuestion == trimmedQuestionText && !explanation.isEmpty
+    }
+
     var canSaveToMistakeBook: Bool {
-        guard mistakeBook != nil, phase == .finished, !trimmedQuestionText.isEmpty else { return false }
-        return !explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        mistakeBook != nil && phase == .finished && hasCurrentExplanation
+            && !explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func cancelRequest() {
+        requestID = nil
+        explainTask?.cancel()
+        explainTask = nil
+    }
+
+    private func resetExplanation() {
+        cancelRequest()
+        speaker.stop()
+        explainedQuestion = nil
+        explanation = ""
+        needsNewExplanation = false
+        errorMessage = nil
+        isSavedToMistakeBook = false
     }
 
     func loadImage(_ image: UIImage) {
         recognizeTask?.cancel()
-        explainTask?.cancel()
-        speaker.stop()
-
+        resetExplanation()
         selectedImage = image
         questionText = ""
-        explanation = ""
-        errorMessage = nil
-        isSavedToMistakeBook = false
         phase = .recognizing
 
         recognizeTask = Task { [weak self] in
@@ -114,40 +139,43 @@ final class HomeworkExplainViewModel {
             return
         }
 
-        explainTask?.cancel()
-        speaker.stop()
-        explanation = ""
-        errorMessage = nil
-        isSavedToMistakeBook = false
+        resetExplanation()
+        explainedQuestion = trimmed
+        let id = UUID()
+        requestID = id
         phase = .explaining
 
         explainTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.requestID == id else { return }
+            defer {
+                if self.requestID == id {
+                    self.requestID = nil
+                    self.phase = .finished
+                }
+            }
             do {
                 for try await chunk in client.streamExplanation(for: trimmed) {
-                    guard !Task.isCancelled else { break }
+                    guard self.requestID == id else { return }
                     self.explanation += chunk
                 }
-                self.phase = .finished
             } catch is CancellationError {
-                self.phase = .finished
+                return
             } catch {
-                self.phase = .finished
-                if !Task.isCancelled {
-                    self.errorMessage = (error as? LocalizedError)?.errorDescription ?? "讲解生成失败，请稍后重试。"
-                }
+                guard self.requestID == id else { return }
+                self.errorMessage = (error as? LocalizedError)?.errorDescription ?? "讲解生成失败，请稍后重试。"
             }
         }
     }
 
     func stopExplanation() {
-        explainTask?.cancel()
+        cancelRequest()
         if phase == .explaining {
             phase = .finished
         }
     }
 
     func speakExplanation() {
+        guard phase == .finished, hasCurrentExplanation else { return }
         let text = explanation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         speaker.speak(text)
@@ -159,15 +187,9 @@ final class HomeworkExplainViewModel {
 
     /// 把当前题目与讲解加入错题本；成功后再点击不会重复保存
     func saveToMistakeBook() {
-        let question = trimmedQuestionText
+        guard canSaveToMistakeBook, !isSavedToMistakeBook,
+              let mistakeBook, let question = explainedQuestion else { return }
         let explanationText = explanation.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isSavedToMistakeBook,
-              let mistakeBook,
-              phase == .finished,
-              !question.isEmpty,
-              !explanationText.isEmpty else {
-            return
-        }
         do {
             try mistakeBook.saveHomeworkResult(question: question, explanation: explanationText)
             isSavedToMistakeBook = true
@@ -179,7 +201,7 @@ final class HomeworkExplainViewModel {
 
     func cancelAll() {
         recognizeTask?.cancel()
-        explainTask?.cancel()
+        cancelRequest()
         speaker.stop()
         if phase == .explaining {
             phase = .finished

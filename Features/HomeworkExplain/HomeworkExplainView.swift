@@ -46,6 +46,13 @@ struct HomeworkExplainView: View {
                                         .stroke(Color.secondary.opacity(0.3))
                                 )
                                 .disabled(viewModel.phase == .explaining)
+                            if viewModel.needsNewExplanation {
+                                Text(viewModel.trimmedQuestionText.isEmpty
+                                     ? "输入题目后，点「开始讲解」。"
+                                     : "题目已修改，点「开始讲解」获取新讲解。")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
 
                         if viewModel.phase == .explaining {
@@ -81,7 +88,7 @@ struct HomeworkExplainView: View {
                             .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
                     }
 
-                    if !viewModel.explanation.isEmpty {
+                    if viewModel.hasCurrentExplanation {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("分步讲解")
                                 .font(.headline)

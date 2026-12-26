@@ -290,3 +290,92 @@ struct HomeworkExplainViewModelTests {
         #expect(saver.savedHomework.count == 1)
     }
 }
+
+extension HomeworkExplainViewModelTests {
+    @Test("改题后不能把旧解保存到新题")
+    func editInvalidatesResult() async throws {
+        let saver = MockMistakeBookSaver()
+        let vm = HomeworkExplainViewModel(llmProvider: {
+            StubLLMClient(stream: AsyncThrowingStream { stream in
+                stream.yield("解 A")
+                stream.finish()
+            })
+        }, mistakeBook: saver)
+        vm.questionText = "A"
+        vm.startExplanation()
+        await waitUntil { vm.phase == .finished }
+        try #require(vm.canSaveToMistakeBook)
+        vm.questionText = "B"
+        vm.saveToMistakeBook()
+        #expect(saver.savedHomework.isEmpty)
+        #expect(vm.explanation.isEmpty)
+        #expect(!vm.canSaveToMistakeBook)
+    }
+
+    @Test("旧流结束不能中断同题重试或换图")
+    func isolateOldStream() async throws {
+        for replaceImage in [false, true] {
+            let old = AsyncThrowingStream<String, Error>.makeStream()
+            let new = AsyncThrowingStream<String, Error>.makeStream()
+            let box = ProviderBox(handlers: [
+                { StubLLMClient(stream: old.stream) }, { StubLLMClient(stream: new.stream) }
+            ])
+            let vm = makeViewModel { try box.next() }
+            vm.questionText = "A"
+            vm.startExplanation()
+            old.continuation.yield("部分")
+            await waitUntil { vm.explanation == "部分" }
+            try #require(vm.explanation == "部分")
+            vm.stopExplanation()
+            #expect(vm.explanation == "部分")
+            if replaceImage {
+                vm.loadImage(makeImage())
+            } else {
+                vm.startExplanation()
+                new.continuation.yield("新解")
+            }
+            old.continuation.yield("迟到")
+            if replaceImage { old.continuation.finish() }
+            else { old.continuation.finish(throwing: TestRecognitionError()) }
+            await waitUntil { replaceImage ? vm.phase == .editing : vm.explanation == "新解" }
+            #expect(vm.phase == (replaceImage ? .editing : .explaining))
+            #expect(vm.explanation == (replaceImage ? "" : "新解"))
+            #expect(vm.errorMessage == nil)
+            new.continuation.finish()
+        }
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test("空白编辑保留结果，清空再改回不恢复，重新生成后只保存一次")
+    func editAndRegenerate() async {
+        let saver = MockMistakeBookSaver()
+        let box = ProviderBox(handlers: ["解 A", "解 B"].map { text in
+            { StubLLMClient(stream: AsyncThrowingStream { stream in
+                stream.yield(text)
+                stream.finish()
+            }) }
+        })
+        let vm = HomeworkExplainViewModel(llmProvider: { try box.next() }, mistakeBook: saver)
+        vm.questionText = "A"
+        vm.startExplanation()
+        await waitUntil { vm.phase == .finished }
+        vm.saveToMistakeBook()
+        vm.questionText = " A\n"
+        #expect(vm.isSavedToMistakeBook && vm.hasCurrentExplanation)
+        vm.questionText = ""
+        #expect(!vm.isSavedToMistakeBook && !vm.canStartExplanation && vm.needsNewExplanation)
+        vm.questionText = "A"
+        vm.speakExplanation()
+        #expect(!vm.speaker.isSpeaking && vm.explanation.isEmpty)
+        vm.questionText = "B"
+        #expect(box.callCount == 1 && vm.canStartExplanation)
+        vm.startExplanation()
+        await waitUntil { vm.phase == .finished }
+        #expect(!vm.needsNewExplanation)
+        vm.saveToMistakeBook()
+        vm.saveToMistakeBook()
+        #expect(saver.savedHomework.map(\.question) == ["A", "B"])
+        #expect(saver.savedHomework.map(\.explanation) == ["解 A", "解 B"])
+    }
+}
