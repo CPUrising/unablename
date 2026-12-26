@@ -59,4 +59,39 @@ struct LocalAdviceBuilderTests {
         #expect(advice.contains("整体语速偏慢"))
         #expect(advice.contains("30 词/分钟"))
     }
+
+    @Test("未确认词单列为没听清且不混入读错建议")
+    func unclearWordsAreSeparatedFromWrongAdvice() {
+        let result = SpeakingScorer.score(
+            reference: "I like apples",
+            recognized: "I like apple",
+            duration: 1.5
+        )
+
+        let advice = LocalAdviceBuilder.build(from: result)
+        #expect(advice.contains("整体读得很顺畅"))
+        #expect(advice.contains("没听清（本次未评，不计分）"))
+        #expect(advice.contains("apples（听到：apple）"))
+        #expect(!advice.contains("读得不够准确"))
+        #expect(!advice.contains("读错"))
+        #expect(!advice.contains("家长"))
+    }
+
+    @Test("不评分时只给重录与环境提示")
+    func insufficientResultOnlySuggestsRetry() {
+        let result = SpeakingScorer.score(
+            reference: "I like red apples",
+            recognized: "are look red apple",
+            duration: 2.0,
+            alternativeTexts: ["I like red apples"]
+        )
+
+        #expect(result.isInsufficient)
+        let advice = LocalAdviceBuilder.build(from: result)
+        #expect(advice.contains("没有评分"))
+        #expect(advice.contains("靠近手机"))
+        #expect(!advice.contains("漏读"))
+        #expect(!advice.contains("读得不够准确"))
+        #expect(!advice.contains("家长"))
+    }
 }

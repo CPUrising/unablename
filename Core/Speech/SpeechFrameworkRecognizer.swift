@@ -11,7 +11,7 @@ final class SpeechFrameworkRecognizer: SpeechRecognizing {
         return status == .authorized
     }
 
-    func transcribe(audioURL: URL) async throws -> SpeechTranscript {
+    func transcribe(audioURL: URL, targetSentence: String) async throws -> SpeechTranscript {
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
               recognizer.isAvailable else {
             throw SpeakingError.speechRecognitionUnavailable
@@ -19,6 +19,10 @@ final class SpeechFrameworkRecognizer: SpeechRecognizing {
 
         let request = SFSpeechURLRecognitionRequest(url: audioURL)
         request.shouldReportPartialResults = false
+        let trimmedTarget = targetSentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTarget.isEmpty {
+            request.contextualStrings = [trimmedTarget]
+        }
         if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
@@ -43,11 +47,16 @@ final class SpeechFrameworkRecognizer: SpeechRecognizing {
                         bridge.finish(.failure(SpeakingError.emptyTranscript))
                         return
                     }
+                    let alternatives = result.transcriptions
+                        .dropFirst()
+                        .map(\.formattedString)
+                        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                     bridge.finish(
                         .success(
                             SpeechTranscript(
                                 text: text,
-                                averagePauseDuration: result.speechRecognitionMetadata?.averagePauseDuration
+                                averagePauseDuration: result.speechRecognitionMetadata?.averagePauseDuration,
+                                alternativeTexts: alternatives
                             )
                         )
                     )

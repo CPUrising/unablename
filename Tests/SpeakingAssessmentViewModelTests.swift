@@ -36,14 +36,27 @@ private final class MockSpeechRecognizer: SpeechRecognizing {
     var authorizationGranted = true
     private(set) var authorizationRequestCount = 0
     private(set) var transcribeCallCount = 0
+    private(set) var lastTargetSentence: String?
     private var results: [Result<SpeechTranscript, Error>]
 
     init(results: [Result<SpeechTranscript, Error>]) {
         self.results = results
     }
 
-    convenience init(text: String, averagePauseDuration: TimeInterval? = nil) {
-        self.init(results: [.success(SpeechTranscript(text: text, averagePauseDuration: averagePauseDuration))])
+    convenience init(
+        text: String,
+        averagePauseDuration: TimeInterval? = nil,
+        alternativeTexts: [String] = []
+    ) {
+        self.init(results: [
+            .success(
+                SpeechTranscript(
+                    text: text,
+                    averagePauseDuration: averagePauseDuration,
+                    alternativeTexts: alternativeTexts
+                )
+            ),
+        ])
     }
 
     func requestAuthorization() async -> Bool {
@@ -51,8 +64,9 @@ private final class MockSpeechRecognizer: SpeechRecognizing {
         return authorizationGranted
     }
 
-    func transcribe(audioURL: URL) async throws -> SpeechTranscript {
+    func transcribe(audioURL: URL, targetSentence: String) async throws -> SpeechTranscript {
         transcribeCallCount += 1
+        lastTargetSentence = targetSentence
         guard !results.isEmpty else {
             throw SpeakingError.emptyTranscript
         }
@@ -109,6 +123,19 @@ private final class StubAdvisor: SpeakingAdvising {
 
     func streamAdvice(for result: SpeakingAssessmentResult) -> AsyncThrowingStream<String, Error> {
         stream
+    }
+}
+
+private final class CountingAdvisor: SpeakingAdvising {
+    private(set) var callCount = 0
+
+    func streamAdvice(for result: SpeakingAssessmentResult) -> AsyncThrowingStream<String, Error> {
+        callCount += 1
+        let index = callCount
+        return AsyncThrowingStream { continuation in
+            continuation.yield("建议 \(index)")
+            continuation.finish()
+        }
     }
 }
 
@@ -546,5 +573,194 @@ struct SpeakingAssessmentViewModelTests {
 
         #expect(!viewModel.hasUserAudio)
         #expect(!FileManager.default.fileExists(atPath: audioURL.path))
+    }
+
+    @Test("音频质量不合格时提示重录且不识别不计尝试")
+    func lowQualityAudioSkipsRecognition() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            qualityAnalyzer: { _ in .tooQuiet }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .ready && viewModel.errorMessage != nil }
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.attempts.isEmpty)
+        #expect(recognizer.transcribeCallCount == 0)
+        #expect(viewModel.errorMessage?.contains("音量太低") == true)
+    }
+
+    @Test("首次含未确认词提示重录，也可先看当前结果")
+    func firstAttemptWithUnclearShowsRetryPrompt() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(
+                text: "Are you kuru school by bike",
+                alternativeTexts: ["I usually go to school by bike."]
+            ),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.attempts.count == 1)
+        #expect(viewModel.assessment?.unclearWordCount == 3)
+        #expect(viewModel.needsRetryPrompt)
+        #expect(!viewModel.isConverged)
+
+        viewModel.keepCurrentResult()
+
+        #expect(!viewModel.needsRetryPrompt)
+        #expect(viewModel.assessment?.unclearWordCount == 3)
+        #expect(viewModel.phase == .result)
+    }
+
+    @Test("第二次尝试后自动收敛并取确认正确词更多的一次")
+    func secondAttemptConvergesToBetterResult() async throws {
+        let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        let recognizer = MockSpeechRecognizer(results: [
+            .success(
+                SpeechTranscript(
+                    text: "Are you kuru school by bike",
+                    alternativeTexts: ["I usually go to school by bike."]
+                )
+            ),
+            .success(SpeechTranscript(text: "I usually go to school by bike")),
+        ])
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: MockAudioRecorder(),
+            speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: demoURL)
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(recognizer.lastTargetSentence == viewModel.selectedSample.text)
+        #expect(viewModel.needsRetryPrompt)
+        #expect(viewModel.assessment?.confirmedCorrectCount == 3)
+
+        await viewModel.importAudioFile(from: demoURL)
+        await waitUntil { viewModel.isConverged && viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.attempts.count == 2)
+        #expect(viewModel.assessment?.confirmedCorrectCount == 7)
+        #expect(viewModel.assessment?.grade == .great)
+        #expect(viewModel.assessment?.unclearWordCount == 0)
+        #expect(viewModel.transcript == "I usually go to school by bike")
+        #expect(!viewModel.needsRetryPrompt)
+    }
+
+    @Test("重录整句作为第二次尝试并自动收敛")
+    func retryWithRecordingCountsAsSecondAttempt() async {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let recognizer = MockSpeechRecognizer(results: [
+            .success(
+                SpeechTranscript(
+                    text: "Are you kuru school by bike",
+                    alternativeTexts: ["I usually go to school by bike."]
+                )
+            ),
+            .success(SpeechTranscript(text: "I usually go to school by bike.")),
+        ])
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: recognizer,
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+        #expect(viewModel.needsRetryPrompt)
+
+        await viewModel.retryWithRecording()
+        #expect(viewModel.phase == .recording)
+        #expect(viewModel.attempts.count == 1)
+
+        viewModel.stopRecording()
+        await waitUntil { viewModel.isConverged && viewModel.phase == .result && viewModel.adviceState == .fallback }
+
+        #expect(viewModel.attempts.count == 2)
+        #expect(viewModel.assessment?.grade == .great)
+        #expect(viewModel.assessment?.unclearWordCount == 0)
+    }
+
+    @Test("重新录音重置尝试次数与重录提示")
+    func retryRecordingResetsAttempts() async throws {
+        let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: MockAudioRecorder(),
+            speechRecognizer: MockSpeechRecognizer(
+                text: "Are you kuru school by bike",
+                alternativeTexts: ["I usually go to school by bike."]
+            ),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration }
+        )
+
+        await viewModel.importAudioFile(from: demoURL)
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
+        #expect(viewModel.needsRetryPrompt)
+
+        viewModel.retryRecording()
+
+        #expect(viewModel.phase == .ready)
+        #expect(viewModel.attempts.isEmpty)
+        #expect(!viewModel.isConverged)
+        #expect(!viewModel.needsRetryPrompt)
+        #expect(viewModel.assessment == nil)
+        #expect(viewModel.transcript.isEmpty)
+    }
+
+    @Test("人工改判未确认词后重算并重新生成建议")
+    func overrideUnclearWordRecomputesAndRegeneratesAdvice() async throws {
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let advisor = CountingAdvisor()
+        let viewModel = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(
+                text: "Are you kuru school by bike",
+                alternativeTexts: ["I usually go to school by bike."]
+            ),
+            demonstrationPlayer: MockDemoPlayer(),
+            advisorProvider: { advisor }
+        )
+
+        await viewModel.startRecording()
+        viewModel.stopRecording()
+        await waitUntil { viewModel.phase == .result && viewModel.adviceState == .done && viewModel.advice == "建议 1" }
+
+        let before = try #require(viewModel.assessment)
+        let unclearWord = try #require(before.words.first(where: { $0.isUnclear }))
+
+        viewModel.overrideWord(id: unclearWord.id, decision: .correct)
+        await waitUntil { viewModel.advice == "建议 2" }
+
+        let after = try #require(viewModel.assessment)
+        #expect(after.words[unclearWord.id].status == .correct)
+        #expect(after.words[unclearWord.id].source == .human)
+        #expect(after.unclearWordCount == before.unclearWordCount - 1)
+        #expect(viewModel.attempts.first?.words[unclearWord.id].source == .human)
+        #expect(advisor.callCount == 2)
+        #expect(viewModel.advice == "建议 2")
     }
 }

@@ -1,0 +1,78 @@
+{
+  "notes": "文本级回归夹具：只保存转写文本与人工听辨标注，不含音频与个人信息。audio-4/5/6 的 recognized 与 alternatives 来自模拟器 Speech 识别结果，trueSpoken 为主观听辨标注（按目标句完整朗读）。",
+  "cases": [
+    {
+      "id": "audio-4",
+      "target": "I usually go to school by bike.",
+      "recognized": "Are you kuru school by bike",
+      "alternatives": [
+        "Ayo kuru school by bike",
+        "Ayo guru school by bike",
+        "Are kuru school by bike",
+        "Ayo Alliku to school by bike",
+        "Ayo Alliku school by bike",
+        "Ayoka to school by bike",
+        "Are you Alliku to school by bike",
+        "Ayu kuru school by bike",
+        "Ayo Alka school by bike"
+      ],
+      "duration": 3.2,
+      "trueSpoken": ["correct", "correct", "correct", "correct", "correct", "correct", "correct"],
+      "expectedStatuses": ["missing", "substituted", "substituted", "unclear", "correct", "correct", "correct"]
+    },
+    {
+      "id": "audio-5",
+      "target": "The cat is sleeping under the tree.",
+      "recognized": "A cat is sleeping on the tree",
+      "alternatives": ["A cat is sleeping under the tree"],
+      "duration": 3.07,
+      "trueSpoken": ["correct", "correct", "correct", "correct", "correct", "correct", "correct"],
+      "expectedStatuses": ["substituted", "correct", "correct", "correct", "unclear", "correct", "correct"]
+    },
+    {
+      "id": "audio-6",
+      "target": "Can you show me the way to the library?",
+      "recognized": "Can you show me the way to the library",
+      "alternatives": ["Can you show me some way to the library"],
+      "duration": 2.56,
+      "trueSpoken": ["correct", "correct", "correct", "correct", "correct", "correct", "correct", "correct", "correct"],
+      "expectedStatuses": ["correct", "correct", "correct", "correct", "correct", "correct", "correct", "correct", "correct"]
+    },
+    {
+      "id": "synthetic-similar",
+      "target": "I like apples",
+      "recognized": "I like apple",
+      "alternatives": [],
+      "duration": 1.5,
+      "trueSpoken": ["correct", "correct", "correct"],
+      "expectedStatuses": ["correct", "correct", "unclear"]
+    },
+    {
+      "id": "synthetic-multi-candidate",
+      "target": "I usually go to school by bike.",
+      "recognized": "Are you kuru school by bike",
+      "alternatives": ["I usually go to school by bike."],
+      "duration": 3.2,
+      "trueSpoken": ["correct", "correct", "correct", "correct", "correct", "correct", "correct"],
+      "expectedStatuses": ["missing", "unclear", "unclear", "unclear", "correct", "correct", "correct"]
+    },
+    {
+      "id": "synthetic-wrong-word",
+      "target": "I like apples",
+      "recognized": "I like bananas",
+      "alternatives": [],
+      "duration": 1.5,
+      "trueSpoken": ["correct", "correct", "wrong"],
+      "expectedStatuses": ["correct", "correct", "substituted"]
+    },
+    {
+      "id": "synthetic-missing-word",
+      "target": "I like red apples",
+      "recognized": "I like apples",
+      "alternatives": [],
+      "duration": 2.0,
+      "trueSpoken": ["correct", "correct", "wrong", "correct"],
+      "expectedStatuses": ["correct", "correct", "missing", "correct"]
+    }
+  ]
+}

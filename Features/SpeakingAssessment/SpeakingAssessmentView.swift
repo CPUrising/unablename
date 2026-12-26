@@ -165,7 +165,7 @@ struct SpeakingAssessmentView: View {
         case .processing:
             HStack(spacing: 10) {
                 ProgressView()
-                Text("正在识别朗读并计算评分…")
+                Text("正在检查录音、识别朗读并计算评分…")
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -174,14 +174,16 @@ struct SpeakingAssessmentView: View {
         case .result:
             VStack(spacing: 10) {
                 userAudioPlaybackButton
-                Button {
-                    viewModel.retryRecording()
-                } label: {
-                    Label("重新录音", systemImage: "arrow.counterclockwise")
-                        .frame(maxWidth: .infinity)
+                if !viewModel.needsRetryPrompt {
+                    Button {
+                        viewModel.retryRecording()
+                    } label: {
+                        Label("重新录音", systemImage: "arrow.counterclockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
             }
         }
     }
@@ -221,24 +223,17 @@ struct SpeakingAssessmentView: View {
 
     private func resultSection(_ result: SpeakingAssessmentResult) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("评分结果")
+            Text("评测结果")
                 .font(.headline)
 
-            HStack(alignment: .center, spacing: 20) {
-                VStack(spacing: 4) {
-                    Text("\(result.totalScore)")
-                        .font(.system(size: 48, weight: .bold, design: .rounded))
-                    Text("总分")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(minWidth: 86)
+            if viewModel.needsRetryPrompt {
+                retryPromptBar(result)
+            }
 
-                VStack(spacing: 10) {
-                    scoreRow(title: "完整度", value: result.completeness, percent: result.completenessPercent)
-                    scoreRow(title: "准确度", value: result.accuracy, percent: result.accuracyPercent)
-                    scoreRow(title: "流利度", value: result.fluency, percent: result.fluencyPercent)
-                }
+            if result.isInsufficient {
+                insufficientSection(result)
+            } else {
+                headlineSection(result)
             }
 
             if !viewModel.transcript.isEmpty {
@@ -261,17 +256,103 @@ struct SpeakingAssessmentView: View {
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func scoreRow(title: String, value: Double, percent: Int) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
+    private func retryPromptBar(_ result: SpeakingAssessmentResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(
+                "有 \(result.unclearWordCount) 个词没听清（本次未评），可以再读一遍试试",
+                systemImage: "questionmark.circle"
+            )
+            .font(.footnote)
+
+            HStack(spacing: 8) {
+                Button("重录整句") {
+                    Task {
+                        await viewModel.retryWithRecording()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("重新选择文件") {
+                    isFileImporterPresented = true
+                }
+                .buttonStyle(.bordered)
+
+                Button("先看当前结果") {
+                    viewModel.keepCurrentResult()
+                }
+                .buttonStyle(.bordered)
+            }
+            .font(.footnote)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.purple.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func insufficientSection(_ result: SpeakingAssessmentResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("本次未评分", systemImage: "exclamationmark.circle")
+                .font(.headline)
+            Text("能听清的内容太少（已确认 \(result.confirmedWordCount)/\(result.referenceWordCount) 词）。请靠近手机、在安静环境完整朗读整句，或重新选择更清晰的音频文件。")
                 .font(.footnote)
-                .frame(width: 44, alignment: .leading)
+                .foregroundStyle(.secondary)
 
-            ProgressView(value: min(max(value, 0), 1))
+            HStack(spacing: 8) {
+                Button("重新录音") {
+                    viewModel.retryRecording()
+                }
+                .buttonStyle(.bordered)
 
-            Text("\(percent)%")
-                .font(.footnote.monospacedDigit())
-                .frame(width: 40, alignment: .trailing)
+                Button("重新选择文件") {
+                    isFileImporterPresented = true
+                }
+                .buttonStyle(.bordered)
+            }
+            .font(.footnote)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func headlineSection(_ result: SpeakingAssessmentResult) -> some View {
+        let grade = result.grade
+        return HStack(alignment: .center, spacing: 14) {
+            if let grade {
+                Text(grade.title)
+                    .font(.title3.bold())
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(gradeColor(grade).opacity(0.15), in: Capsule())
+                    .foregroundStyle(gradeColor(grade))
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(confirmedSummary(result))
+                    .font(.footnote.weight(.medium))
+                Text("等级由已确认的词计算，没听清的词本次不计分")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func confirmedSummary(_ result: SpeakingAssessmentResult) -> String {
+        var summary = "已确认 \(result.confirmedWordCount)/\(result.referenceWordCount) 词"
+        if result.unclearWordCount > 0 {
+            summary += " · \(result.unclearWordCount) 词未评"
+        }
+        return summary
+    }
+
+    private func gradeColor(_ grade: SpeakingGrade) -> Color {
+        switch grade {
+        case .great:
+            .green
+        case .good:
+            .blue
+        case .needsWork:
+            .orange
         }
     }
 
@@ -279,18 +360,24 @@ struct SpeakingAssessmentView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("逐词标注")
                 .font(.subheadline)
-            Text("绿色：正确　橙色：读错　红色：漏读")
+            Text("✓ 正确　? 没听清（本次未评）　× 读错　— 漏读")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 80), spacing: 8, alignment: .leading)],
+                columns: [GridItem(.adaptive(minimum: 96), spacing: 8, alignment: .leading)],
                 alignment: .leading,
                 spacing: 8
             ) {
                 ForEach(result.words) { word in
                     wordChip(word)
                 }
+            }
+
+            if result.unclearWordCount > 0 {
+                Text("点按带 ? 的词可以改判为“确实读对/确实读错”（可选，不影响流程完成）")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             if !result.extraWords.isEmpty {
@@ -301,27 +388,75 @@ struct SpeakingAssessmentView: View {
         }
     }
 
+    @ViewBuilder
     private func wordChip(_ word: WordAssessment) -> some View {
-        let text: String
-        let color: Color
+        if case .unclear(let heard) = word.status {
+            Menu {
+                Button("确实读对了") {
+                    viewModel.overrideWord(id: word.id, decision: .correct)
+                }
+                Button("确实读错了") {
+                    viewModel.overrideWord(id: word.id, decision: .incorrect(heard: heard))
+                }
+            } label: {
+                chipLabel(text: "? \(word.referenceWord)（没听清）", color: .purple, word: word, showsMenuHint: true)
+            }
+        } else {
+            chipLabel(text: chipText(word), color: chipColor(word), word: word, showsMenuHint: false)
+        }
+    }
+
+    private func chipText(_ word: WordAssessment) -> String {
         switch word.status {
         case .correct:
-            text = word.referenceWord
-            color = .green
+            "✓ \(word.referenceWord)"
         case .substituted(let heard):
-            text = "\(word.referenceWord) → \(heard)"
-            color = .orange
+            "× \(word.referenceWord) → \(heard)"
+        case .unclear:
+            "? \(word.referenceWord)（没听清）"
         case .missing:
-            text = word.referenceWord
-            color = .red
+            "— \(word.referenceWord)"
         }
+    }
 
-        return Text(text)
-            .font(.footnote)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(color.opacity(0.15), in: Capsule())
-            .foregroundStyle(color)
+    private func chipColor(_ word: WordAssessment) -> Color {
+        switch word.status {
+        case .correct:
+            .green
+        case .substituted:
+            .orange
+        case .unclear:
+            .purple
+        case .missing:
+            .red
+        }
+    }
+
+    private func chipLabel(
+        text: String,
+        color: Color,
+        word: WordAssessment,
+        showsMenuHint: Bool
+    ) -> some View {
+        HStack(spacing: 4) {
+            Text(text)
+            if word.source == .human {
+                Text("人工改判")
+                    .font(.caption2)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(color.opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
+            }
+            if showsMenuHint {
+                Image(systemName: "chevron.down")
+                    .font(.caption2)
+            }
+        }
+        .font(.footnote)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.15), in: Capsule())
+        .foregroundStyle(color)
     }
 
     private var adviceSection: some View {

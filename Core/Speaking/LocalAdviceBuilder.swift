@@ -2,24 +2,47 @@ import Foundation
 
 enum LocalAdviceBuilder {
     static func build(from result: SpeakingAssessmentResult) -> String {
+        if result.isInsufficient {
+            return "这次能听清的内容太少，本次没有评分。请靠近手机、在安静环境完整朗读整句，或重新选择更清晰的音频文件。"
+        }
+
         var suggestions: [String] = []
 
         let missingWords = result.words
             .filter { $0.status == .missing }
             .map(\.referenceWord)
+        let substitutedWords = result.words.compactMap { word -> String? in
+            guard case .substituted(let heard) = word.status else { return nil }
+            return "\(word.referenceWord)（听到：\(heard)）"
+        }
+        let unclearWords = result.words.compactMap { word -> String? in
+            guard case .unclear(let heard) = word.status else { return nil }
+            return "\(word.referenceWord)（听到：\(heard)）"
+        }
+
+        if !unclearWords.isEmpty,
+           missingWords.isEmpty,
+           substitutedWords.isEmpty,
+           result.extraWords.isEmpty,
+           result.fluency >= 0.7 {
+            suggestions.append("整体读得很顺畅，表现很棒！")
+        }
+
         if !missingWords.isEmpty {
             suggestions.append(
                 "漏读了 \(missingWords.count) 个词：\(missingWords.joined(separator: "、"))。可以先听示范，再逐词跟读，注意不要跳词。"
             )
         }
 
-        let substitutedWords = result.words.compactMap { word -> String? in
-            guard case .substituted(let heard) = word.status else { return nil }
-            return "\(word.referenceWord)（听到：\(heard)）"
-        }
         if !substitutedWords.isEmpty {
             suggestions.append(
                 "这些词可能读得不够准确：\(substitutedWords.joined(separator: "、"))。放慢一点速度，模仿示范的发音多读几遍。"
+            )
+        }
+
+        if !unclearWords.isEmpty {
+            suggestions.append(
+                "这些词这次没听清（本次未评，不计分）：\(unclearWords.joined(separator: "、"))。可以在安静环境靠近手机再读一遍，让系统听得更清楚。"
             )
         }
 
@@ -42,12 +65,12 @@ enum LocalAdviceBuilder {
         }
 
         if suggestions.isEmpty {
-            if result.totalScore >= 90 {
+            if result.grade == .great {
                 suggestions.append("朗读完整、准确又流利，表现很棒！可以尝试换一句新的目标句继续练习。")
             } else {
                 suggestions.append("整体完成得不错，可以再听一遍示范并跟读一次，让发音更稳定。")
             }
-        } else if result.totalScore >= 85 {
+        } else if result.grade == .great {
             suggestions.append("整体表现不错，改正上面几点后会更棒。")
         }
 

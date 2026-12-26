@@ -30,12 +30,16 @@ final class SpeakingAssessmentViewModel {
     var isPermissionAlertPresented = false
     var permissionAlertMessage = "录音评测需要麦克风与语音识别权限，请在系统设置中允许访问。"
     private(set) var userAudioURL: URL?
+    private(set) var attempts: [SpeakingAssessmentResult] = []
+    private(set) var isConverged = false
+    private(set) var hasChosenCurrentResult = false
 
     let demonstrationPlayer: DemonstrationPlaying
     private let userAudioPlayer: UserAudioPlaying
     private let audioRecorder: AudioRecording
     private let speechRecognizer: SpeechRecognizing
     private let advisorProvider: () throws -> SpeakingAdvising
+    private let qualityAnalyzer: @Sendable (URL) -> AudioQualityResult
     private let maxRecordingDuration: TimeInterval
     private let timerInterval: TimeInterval
 
@@ -55,6 +59,9 @@ final class SpeakingAssessmentViewModel {
         advisorProvider: @escaping () throws -> SpeakingAdvising = {
             let configuration = try LLMConfiguration.loadFromBundle()
             return OpenAICompatibleSpeakingAdvisor(configuration: configuration)
+        },
+        qualityAnalyzer: @escaping @Sendable (URL) -> AudioQualityResult = {
+            AudioQualityAnalyzer.analyze(url: $0)
         }
     ) {
         let resolvedSamples = samples.isEmpty ? SpeakingSamples.all : samples
@@ -67,6 +74,7 @@ final class SpeakingAssessmentViewModel {
         self.maxRecordingDuration = maxRecordingDuration
         self.timerInterval = timerInterval
         self.advisorProvider = advisorProvider
+        self.qualityAnalyzer = qualityAnalyzer
     }
 
     var isRecording: Bool { phase == .recording }
@@ -75,6 +83,18 @@ final class SpeakingAssessmentViewModel {
     var hasResult: Bool { assessment != nil }
     var hasUserAudio: Bool { userAudioURL != nil }
     var isPlayingUserAudio: Bool { userAudioPlayer.isPlaying }
+
+    /// 首次结果含未确认词且尚未收敛：提示可重录整句（也可先看当前结果）
+    var needsRetryPrompt: Bool {
+        AttemptConvergence.needsRetryPrompt(
+            attempts: attempts,
+            hasChosenCurrentResult: hasChosenCurrentResult
+        )
+    }
+
+    private var isAwaitingRetryAttempt: Bool {
+        needsRetryPrompt
+    }
 
     func selectSample(_ sample: SpeakingSample) {
         guard sample != selectedSample else { return }
@@ -108,38 +128,12 @@ final class SpeakingAssessmentViewModel {
     }
 
     func startRecording() async {
-        guard phase == .ready || phase == .result else { return }
-        demonstrationPlayer.stop()
-        cancelTasks()
-        clearUserAudio()
-        resetResult()
-        phase = .ready
+        await beginRecording(isRetryAttempt: false)
+    }
 
-        let granted = await audioRecorder.requestPermissions()
-        guard !Task.isCancelled else { return }
-        guard granted else {
-            permissionAlertMessage = "录音评测需要麦克风与语音识别权限，请在系统设置中允许访问。"
-            isPermissionAlertPresented = true
-            errorMessage = SpeakingError.permissionDenied.errorDescription
-            return
-        }
-
-        do {
-            try await audioRecorder.start()
-        } catch {
-            guard !Task.isCancelled else { return }
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "录音失败，请重试。"
-            phase = .ready
-            return
-        }
-
-        guard !Task.isCancelled else {
-            audioRecorder.cancel()
-            return
-        }
-        phase = .recording
-        recordingDuration = 0
-        startRecordingTimer()
+    /// 重录提示中的"重录整句"：作为第二次尝试录音
+    func retryWithRecording() async {
+        await beginRecording(isRetryAttempt: true)
     }
 
     func stopRecording() {
@@ -151,7 +145,12 @@ final class SpeakingAssessmentViewModel {
         demonstrationPlayer.stop()
         cancelTasks()
         clearUserAudio()
-        resetResult()
+        if isAwaitingRetryAttempt {
+            resetResult()
+        } else {
+            resetAttemptState()
+            resetResult()
+        }
         phase = .ready
 
         let didStartAccessing = url.startAccessingSecurityScopedResource()
@@ -211,6 +210,7 @@ final class SpeakingAssessmentViewModel {
         phase = .ready
     }
 
+    /// 重新录音：清空结果、尝试次数与重录提示，回到可录音状态
     func retryRecording() {
         cancelAll()
         audioRecorder.cancel()
@@ -219,10 +219,27 @@ final class SpeakingAssessmentViewModel {
         phase = .ready
     }
 
+    /// "先看当前结果"：保留当前结果继续，不再提示重录
+    func keepCurrentResult() {
+        hasChosenCurrentResult = true
+    }
+
+    /// 可选人工改判入口：仅针对未确认词，改判后重算并重新生成建议
+    func overrideWord(id: Int, decision: WordOverride.Decision) {
+        guard let current = assessment,
+              let updated = WordOverride.override(result: current, wordID: id, decision: decision) else {
+            return
+        }
+        attempts = attempts.map { $0 == current ? updated : $0 }
+        assessment = updated
+        startAdvice(for: updated)
+    }
+
     func cancelAll() {
         demonstrationPlayer.stop()
         cancelTasks()
         clearUserAudio()
+        resetAttemptState()
 
         if phase == .recording {
             audioRecorder.cancel()
@@ -242,6 +259,46 @@ final class SpeakingAssessmentViewModel {
     }
 
     // MARK: - Private
+
+    private func beginRecording(isRetryAttempt: Bool) async {
+        guard phase == .ready || phase == .result else { return }
+        demonstrationPlayer.stop()
+        cancelTasks()
+        clearUserAudio()
+        if isRetryAttempt {
+            resetResult()
+        } else {
+            resetAttemptState()
+            resetResult()
+        }
+        phase = .ready
+
+        let granted = await audioRecorder.requestPermissions()
+        guard !Task.isCancelled else { return }
+        guard granted else {
+            permissionAlertMessage = "录音评测需要麦克风与语音识别权限，请在系统设置中允许访问。"
+            isPermissionAlertPresented = true
+            errorMessage = SpeakingError.permissionDenied.errorDescription
+            return
+        }
+
+        do {
+            try await audioRecorder.start()
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "录音失败，请重试。"
+            phase = .ready
+            return
+        }
+
+        guard !Task.isCancelled else {
+            audioRecorder.cancel()
+            return
+        }
+        phase = .recording
+        recordingDuration = 0
+        startRecordingTimer()
+    }
 
     private func stopRecordingAndProcess() {
         guard phase == .recording else { return }
@@ -283,8 +340,22 @@ final class SpeakingAssessmentViewModel {
     }
 
     private func recognizeAndScore(_ output: RecordingOutput) async {
+        let qualityAnalyzer = self.qualityAnalyzer
+        let quality = await Task.detached(priority: .userInitiated) {
+            qualityAnalyzer(output.url)
+        }.value
+        guard !Task.isCancelled, phase == .processing else { return }
+        if let hint = qualityHint(for: quality) {
+            errorMessage = hint
+            phase = .ready
+            return
+        }
+
         do {
-            let transcript = try await speechRecognizer.transcribe(audioURL: output.url)
+            let transcript = try await speechRecognizer.transcribe(
+                audioURL: output.url,
+                targetSentence: selectedSample.text
+            )
             guard !Task.isCancelled, phase == .processing else { return }
 
             let trimmed = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -294,24 +365,52 @@ final class SpeakingAssessmentViewModel {
                 return
             }
 
-            self.transcript = transcript.text
             let result = SpeakingScorer.score(
                 reference: selectedSample.text,
                 recognized: transcript.text,
                 duration: output.duration,
-                averagePauseDuration: transcript.averagePauseDuration
+                averagePauseDuration: transcript.averagePauseDuration,
+                alternativeTexts: transcript.alternativeTexts
             )
             guard !Task.isCancelled, phase == .processing else { return }
 
-            assessment = result
+            let finalResult = recordAttempt(result)
+            self.transcript = finalResult.recognizedText
+            assessment = finalResult
             phase = .result
-            startAdvice(for: result)
+            startAdvice(for: finalResult)
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled, phase == .processing else { return }
             errorMessage = (error as? LocalizedError)?.errorDescription ?? "语音识别失败，请重试。"
             phase = .ready
+        }
+    }
+
+    private func recordAttempt(_ result: SpeakingAssessmentResult) -> SpeakingAssessmentResult {
+        if attempts.count >= AttemptConvergence.maxAttempts || hasChosenCurrentResult {
+            attempts = []
+            hasChosenCurrentResult = false
+        }
+        attempts.append(result)
+        if AttemptConvergence.isConverged(attemptCount: attempts.count) {
+            isConverged = true
+            return AttemptConvergence.finalResult(from: attempts) ?? result
+        }
+        return result
+    }
+
+    private func qualityHint(for quality: AudioQualityResult) -> String? {
+        switch quality {
+        case .acceptable:
+            nil
+        case .tooShort:
+            "录音时间太短，请完整朗读整句后再试（或重新选择更清晰的音频文件）。"
+        case .tooQuiet:
+            "录音音量太低，请靠近手机、在安静环境重新朗读（或重新选择更清晰的音频文件）。"
+        case .mostlySilent:
+            "录音中大段时间没有声音，请靠近手机、在安静环境完整朗读整句（或重新选择更清晰的音频文件）。"
         }
     }
 
@@ -370,6 +469,12 @@ final class SpeakingAssessmentViewModel {
         processingTask = nil
         adviceTask?.cancel()
         adviceTask = nil
+    }
+
+    private func resetAttemptState() {
+        attempts = []
+        isConverged = false
+        hasChosenCurrentResult = false
     }
 
     private func resetResult() {
