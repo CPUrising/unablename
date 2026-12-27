@@ -84,6 +84,14 @@ struct HomeworkImagePicker: View {
 
     @State private var capturedImage: UIImage?
     @State private var photoError = false
+    @State private var pendingCrop: PendingCrop?
+
+    private struct PendingCrop: Identifiable {
+        enum Source { case camera, photoLibrary }
+        let id = UUID()
+        let image: UIImage
+        let source: Source
+    }
 
     var body: some View {
         VStack(spacing: CoachTheme.Space.medium) {
@@ -112,7 +120,7 @@ struct HomeworkImagePicker: View {
         .fullScreenCover(isPresented: $isCameraPresented, onDismiss: {
             if let image = capturedImage {
                 capturedImage = nil
-                onPickImage(image)
+                pendingCrop = PendingCrop(image: image, source: .camera)
             }
         }) {
             CameraPicker(
@@ -125,6 +133,25 @@ struct HomeworkImagePicker: View {
                 }
             )
             .ignoresSafeArea()
+        }
+        .fullScreenCover(item: $pendingCrop) { pending in
+            HomeworkCropView(
+                image: pending.image,
+                retakeTitle: pending.source == .camera ? "重拍" : "重新选择",
+                onRetake: {
+                    pendingCrop = nil
+                    guard pending.source == .camera else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        isCameraPresented = true
+                    }
+                },
+                onCancel: { pendingCrop = nil },
+                onConfirm: { corrected in
+                    pendingCrop = nil
+                    onPickImage(corrected)
+                }
+            )
         }
         .task(id: selectedPhotoItem) {
             guard let item = selectedPhotoItem else { return }
@@ -176,6 +203,6 @@ struct HomeworkImagePicker: View {
             if !Task.isCancelled { photoError = true }
             return
         }
-        if !Task.isCancelled { onPickImage(image) }
+        if !Task.isCancelled { pendingCrop = PendingCrop(image: image, source: .photoLibrary) }
     }
 }

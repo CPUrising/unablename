@@ -13,6 +13,7 @@ final class HomeworkExplainViewModel {
     }
 
     var phase: Phase = .idle
+    private(set) var worksheet: WorksheetPage?
     var selectedImage: UIImage?
     var includeImage = false {
         didSet {
@@ -31,6 +32,29 @@ final class HomeworkExplainViewModel {
         library.place(entryID, in: destination.id)
         placementError = library.placementError
         if placementError == nil { destination = .automatic(nil) }
+    }
+
+    /// 讲解前即可保存并归类：空草稿不建题；已入库且未显式选目录时不重复提交。
+    func prepareAssignment(in library: HomeworkLibrary) -> MaterialKey? {
+        guard !trimmedQuestionText.isEmpty else {
+            errorMessage = "请先输入或确认识别到的题目文字。"
+            return nil
+        }
+        if let entryID {
+            if case .automatic = destination {
+                errorMessage = nil
+                return .homework(entryID)
+            }
+        }
+        guard let id = submitQuestion(in: library) else { return nil }
+        errorMessage = nil
+        return .homework(id)
+    }
+
+    /// 目录归属已在 FolderBrowser 中写入后，清理待归类状态，避免后续提交覆盖新归属。
+    func syncDestinationAfterAssignment() {
+        destination = .automatic(nil)
+        placementError = nil
     }
 
     private(set) var versions: [ExplanationVersion] = []
@@ -62,6 +86,7 @@ final class HomeworkExplainViewModel {
     func reattachOriginal(_ image: UIImage) {
         guard needsOriginalImage, phase == .editing || phase == .finished else { return }
         resetExplanation()
+        worksheet = nil
         selectedImage = image
         includeImage = true
         phase = .editing
@@ -179,6 +204,7 @@ final class HomeworkExplainViewModel {
         saveWarning = nil
         readVersions(entry)
         includeImage = false
+        worksheet = nil
         selectedImage = entry.worksheetImage.flatMap { UIImage(data: $0) }
         questionText = entry.sampleID == nil || entry.worksheetImage != nil ? entry.question : ""
         phase = .editing
@@ -196,6 +222,7 @@ final class HomeworkExplainViewModel {
         recognizeTask?.cancel()
         resetExplanation()
         includeImage = false
+        worksheet = nil
         selectedImage = image
         questionText = ""
         phase = .recognizing
@@ -215,8 +242,10 @@ final class HomeworkExplainViewModel {
             }
 
             do {
-                let text = try await self.textRecognizer.recognizeText(in: prepared)
+                let page = try await self.textRecognizer.recognizePage(in: prepared)
+                let text = page.text
                 guard !Task.isCancelled else { return }
+                self.worksheet = page
                 self.questionText = text
                 self.phase = .editing
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

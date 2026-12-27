@@ -232,6 +232,49 @@ struct SpeakingAssessmentViewModelTests {
         #expect(recorder.stopCallCount == 1)
     }
 
+    @Test("练习页归类只改目录，不重置选句与评测状态")
+    func detailAssignmentKeepsPracticeState() async throws {
+        let (store, root) = makeCustomStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try addCustomSample(to: store, text: "Hello there.")
+        let recorder = MockAudioRecorder()
+        recorder.output = makeOutput()
+        let vm = SpeakingAssessmentViewModel(
+            audioRecorder: recorder,
+            speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
+            demonstrationPlayer: MockDemoPlayer(),
+            userAudioPlayer: MockUserAudioPlayer(),
+            advisorProvider: { throw LLMError.missingConfiguration },
+            customStore: store
+        )
+        await vm.startRecording()
+        vm.stopRecording()
+        await confirmPreview(vm)
+        await waitUntil { vm.phase == .result && vm.adviceState == .fallback }
+        let beforeResult = try #require(vm.assessment)
+        let beforeAdvice = vm.advice
+        let beforeAttempts = vm.attempts
+        let beforeSample = vm.selectedSample
+        let folders = LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true))
+        try folders.update { try $0.create("Unit") }
+        let folder = try #require(folders.tree.folders.keys.first)
+
+        for sample in [beforeSample, SpeakingSamples.all[0]] {
+            let key = MaterialKey.reading(sample.id)
+            try folders.update { try $0.assign(key, to: folder) }
+            #expect(folders.tree.assignments[key] == folder)
+            #expect(SpeakingBrowse.Scope.folder(folder).includes(sample, tree: folders.tree))
+            #expect(folders.tree.title(for: key).contains("Unit"))
+            try folders.update { try $0.assign(key, to: nil) }
+            #expect(folders.tree.assignments[key] == nil)
+        }
+        #expect(vm.selectedSample == beforeSample)
+        #expect(vm.phase == .result)
+        #expect(vm.assessment == beforeResult)
+        #expect(vm.advice == beforeAdvice)
+        #expect(vm.attempts == beforeAttempts)
+    }
+
     @Test("权限被拒绝时弹窗且不进入录音")
     func permissionDeniedShowsAlert() async {
         let recorder = MockAudioRecorder()

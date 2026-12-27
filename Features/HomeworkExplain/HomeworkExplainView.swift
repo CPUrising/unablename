@@ -6,8 +6,10 @@ struct HomeworkExplainView: View {
     @State private var edit = MaterialEdit()
     @State private var selection = MaterialSelection()
     @State private var folderRequest: FolderRequest?
+    @State private var detailFolderRequest: FolderRequest?
     @State private var viewModel: HomeworkExplainViewModel
     @State private var showingDetail = false
+    @State private var splitting = false
     @State private var choosingOriginal = false
     @State private var confirmReuse = false
     @State private var pendingDeletion: UUID?
@@ -271,6 +273,12 @@ struct HomeworkExplainView: View {
                 if vm.phase == .recognizing {
                     CoachFeedback.loading("正在识别题目文字…")
                 } else {
+                    if vm.worksheet != nil && vm.entryID == nil && vm.phase == .editing {
+                        CoachButton(title: "拆成多题", emphasis: .secondary) {
+                            vm.stopSpeaking()
+                            splitting = true
+                        }
+                    }
                     CoachCard {
                         Menu {
                             kindOptions(manual: vm.manualKind, choose: vm.chooseKind)
@@ -315,6 +323,8 @@ struct HomeworkExplainView: View {
                                 notice(message)
                                 Button("重试归类") { vm.retryPlacement(in: library); revealSubmission() }
                             }
+                        } else if let warning = folders.warning {
+                            notice(warning)
                         }
                         Label("核对题目", systemImage: "pencil.line").font(CoachTheme.action)
                         TextEditor(text: $vm.questionText)
@@ -388,6 +398,19 @@ struct HomeworkExplainView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(CoachTheme.canvas)
+        .sheet(isPresented: $splitting) {
+            if let page = vm.worksheet {
+                WorksheetReview(page: page, text: vm.questionText, kind: vm.manualKind,
+                                destination: vm.destination.id) {
+                    splitting = false
+                    query = HomeworkQuery()
+                    filter = nil
+                    scope = .all
+                    now = .now
+                    showingDetail = false
+                }
+            }
+        }
         .sheet(isPresented: $choosingOriginal) {
             NavigationStack {
                 ScrollView {
@@ -408,6 +431,25 @@ struct HomeworkExplainView: View {
         }
         .navigationTitle("分步讲解")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("选择文件夹", systemImage: "folder") {
+                        guard let key = viewModel.prepareAssignment(in: library) else { return }
+                        detailFolderRequest = .assign(key)
+                    }
+                    .disabled(!folders.available)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("管理题目")
+            }
+        }
+        .sheet(item: $detailFolderRequest, onDismiss: {
+            viewModel.syncDestinationAfterAssignment()
+            revealSubmission()
+        }) { FolderBrowser(request: $0) }
         .onDisappear { vm.cancelAll() }
     }
 }
@@ -444,7 +486,7 @@ private extension HomeworkExplainView {
                 Button(item.path) { viewModel.destination = .chosen(item.id) }
             }
         } label: {
-            Label("讲解后归入 · \(path.isEmpty ? "未归类" : path)", systemImage: "folder")
+            Label("归入文件夹 · \(path.isEmpty ? "未归类" : path)", systemImage: "folder")
                 .frame(minHeight: 44)
         }
     }

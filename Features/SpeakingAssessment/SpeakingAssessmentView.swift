@@ -9,6 +9,7 @@ struct SpeakingAssessmentView: View {
     @State private var edit = MaterialEdit()
     @State private var selection = MaterialSelection()
     @State private var folderRequest: FolderRequest?
+    @State private var detailFolderRequest: FolderRequest?
     @State private var viewModel: SpeakingAssessmentViewModel
     @State private var importViewModel: CustomSampleImportViewModel
     @State private var showingDetail = false
@@ -216,6 +217,21 @@ struct SpeakingAssessmentView: View {
             }
             .navigationTitle(viewModel.isRecording ? "正在录音" : (viewModel.hasResult ? "跟读结果" : "跟读练习"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("选择文件夹", systemImage: "folder") {
+                            detailFolderRequest = .assign(.reading(viewModel.selectedSample.id))
+                        }
+                        .disabled(!folders.available)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("管理跟读素材")
+                }
+            }
+            .sheet(item: $detailFolderRequest) { FolderBrowser(request: $0) }
             .fileImporter(isPresented: $choosingReading, allowedContentTypes: [.audio]) { result in
                 switch result {
                 case .success(let url):

@@ -58,6 +58,34 @@ extension HomeworkBrowseTests {
 }
 
 extension HomeworkBrowseTests {
+    @Test func reassignmentKeepsQuestionAndExplanation() throws {
+        let store = LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true))
+        try store.update { try $0.create("Unit") }
+        let folder = try #require(store.tree.folders.keys.first)
+        let db = try HomeworkLibrary.container(configuration: .init(isStoredInMemoryOnly: true))
+        let library = HomeworkLibrary(folders: store, provider: { db })
+        let id = try #require(library.submit("Hello"))
+        let version = ExplanationVersion(id: UUID(), completedAt: .now, question: "Hello", usedImage: false, text: "讲解")
+        #expect(library.saveVersion(version, for: id))
+        let before = try #require(library.entries.first { $0.id == id })
+        let submitted = before.submitted
+        let versions = try before.versions()
+
+        library.place(id, in: folder)
+        let assigned = try #require(library.entries.first { $0.id == id })
+        #expect(store.tree.assignments[.homework(id)] == folder)
+        #expect(assigned.question == "Hello" && assigned.submitted == submitted)
+        #expect(try assigned.versions() == versions)
+        #expect(HomeworkScope.folder(folder).contains(assigned, in: store.tree))
+
+        library.place(id, in: nil)
+        #expect(store.tree.assignments[.homework(id)] == nil)
+        #expect(library.entries.first { $0.id == id }?.submitted == submitted)
+        #expect(library.placementError == nil)
+    }
+}
+
+extension HomeworkBrowseTests {
     @Test func failedPlacementDoesNotResubmit() throws {
         let store = LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true))
         try store.update { try $0.create("Unit") }

@@ -3,6 +3,10 @@ import Vision
 
 struct VisionTextRecognizer: TextRecognizing {
     func recognizeText(in image: CGImage) async throws -> String {
+        try await recognizePage(in: image).text
+    }
+
+    func recognizePage(in image: CGImage) async throws -> WorksheetPage {
         try await Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -19,8 +23,12 @@ struct VisionTextRecognizer: TextRecognizing {
                 }
                 return lhs.boundingBox.minX < rhs.boundingBox.minX
             }
-            let lines = observations.compactMap { $0.topCandidates(1).first?.string }
-            return OCRTextNormalizer.normalize(lines: lines)
+            let lines = observations.compactMap { observation in
+                observation.topCandidates(1).first.map {
+                    WorksheetLine($0.string, visionBox: observation.boundingBox)
+                }
+            }
+            return WorksheetPage(image: image, lines: lines)
         }.value
     }
 }

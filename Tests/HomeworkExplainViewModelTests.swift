@@ -1,3 +1,4 @@
+import Foundation
 import SwiftData
 import Testing
 import UIKit
@@ -85,6 +86,57 @@ struct HomeworkExplainViewModelTests {
         #expect(viewModel.questionText == "She goes to school.")
         #expect(viewModel.errorMessage == nil)
         #expect(viewModel.canStartExplanation)
+    }
+
+    @Test("空草稿不创建题目")
+    func emptyDraftDoesNotCreateEntry() throws {
+        let viewModel = makeViewModel { throw LLMError.missingConfiguration }
+        let db = try HomeworkLibrary.container(configuration: .init(isStoredInMemoryOnly: true))
+        let library = HomeworkLibrary(folders: LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true)), provider: { db })
+        let before = library.entries.count
+
+        let key = viewModel.prepareAssignment(in: library)
+
+        #expect(key == nil)
+        #expect(viewModel.errorMessage?.contains("请先输入或确认识别到的题目文字") == true)
+        #expect(library.entries.count == before)
+    }
+
+    @Test("新草稿讲解前保存并归类")
+    func newDraftIsSavedBeforeExplanation() throws {
+        let viewModel = makeViewModel { throw LLMError.missingConfiguration }
+        viewModel.questionText = "I read books."
+        let store = LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true))
+        try store.update { try $0.create("Unit") }
+        let folder = try #require(store.tree.folders.keys.first)
+        let db = try HomeworkLibrary.container(configuration: .init(isStoredInMemoryOnly: true))
+        let library = HomeworkLibrary(folders: store, provider: { db })
+        viewModel.destination = .chosen(folder)
+
+        let key = try #require(viewModel.prepareAssignment(in: library))
+        let entryID = try #require(viewModel.entryID)
+
+        #expect(key == .homework(entryID))
+        #expect(library.entries.contains { $0.id == entryID && $0.question == "I read books." })
+        #expect(store.tree.assignments[.homework(entryID)] == folder)
+        #expect(viewModel.explanation.isEmpty)
+    }
+
+    @Test("已入库且未显式选目录时不重复提交")
+    func existingEntryIsNotResubmitted() throws {
+        let viewModel = makeViewModel { throw LLMError.missingConfiguration }
+        let db = try HomeworkLibrary.container(configuration: .init(isStoredInMemoryOnly: true))
+        let library = HomeworkLibrary(folders: LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true)), provider: { db })
+        let id = try #require(library.submit("I read books."))
+        viewModel.open(try #require(library.entries.first { $0.id == id }))
+        let submitted = try #require(library.entries.first { $0.id == id }).submitted
+        let before = library.entries.count
+
+        let key = try #require(viewModel.prepareAssignment(in: library))
+
+        #expect(key == .homework(id))
+        #expect(library.entries.count == before)
+        #expect(library.entries.first { $0.id == id }?.submitted == submitted)
     }
 
     @Test("识别为空时提示且禁止开始讲解")

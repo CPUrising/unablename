@@ -287,3 +287,66 @@ extension HomeworkLibrary {
     }
 }
 #endif
+
+struct WorksheetItem {
+    let text: String
+    let kind: HomeworkKind?
+    let data: Data
+}
+
+extension WorksheetPage {
+    func prepareBatch(_ selected: [WorksheetPart]) async throws -> [WorksheetItem] {
+        try await withThrowingTaskGroup(of: [WorksheetItem].self) { group in
+            group.addTask {
+                try selected.filter(\.selected).map { part in
+                    try Task.checkCancellation()
+                    let text = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty, let image = crop(part.box),
+                          let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.9) else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    return WorksheetItem(text: text, kind: part.kind, data: data)
+                }
+            }
+            return try await group.next() ?? []
+        }
+    }
+}
+
+extension HomeworkLibrary {
+    func saveWorksheet(_ batch: [WorksheetItem], destination: UUID?) throws {
+        guard let context, !batch.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+        var added: [HomeworkEntry] = []
+        let now = Date()
+        for item in batch {
+            guard !item.text.isEmpty, !item.data.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+            if (entries + added).contains(where: { $0.question == item.text && $0.worksheetImage == item.data }) {
+                continue
+            }
+            let entry = HomeworkEntry(question: item.text, submitted: now.addingTimeInterval(-0.001 * Double(added.count)))
+            entry.worksheetImage = item.data
+            entry.separateImage = true
+            entry.classify(item.kind)
+            added.append(entry)
+        }
+        guard !added.isEmpty else { return }
+        // 两个独立存储。先给新 ID 分配目录，题库提交失败时撤回这些归属。
+        if let destination {
+            guard let folders else { throw FolderIssue.unavailable }
+            try folders.update { tree in
+                for entry in added { try tree.assign(.homework(entry.id), to: destination) }
+            }
+        }
+        let ids = added.map(\.id)
+        for entry in added { context.insert(entry) }
+        guard persist(context) else {
+            if destination != nil {
+                folders?.synchronize { tree in
+                    for id in ids { try? tree.assign(.homework(id), to: nil) }
+                }
+            }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        entries.insert(contentsOf: added, at: 0)
+    }
+}
