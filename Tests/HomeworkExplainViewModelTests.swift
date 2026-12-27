@@ -312,6 +312,56 @@ struct HomeworkExplainViewModelTests {
         #expect(!viewModel.isSavedToMistakeBook)
     }
 
+    @Test("错题保存当前题图且不受读图开关影响")
+    func savesQuestionImageRegardlessOfVisionOptIn() async throws {
+        for includeImage in [false, true] {
+            let saver = MockMistakeBookSaver()
+            let spy = ImageRequestSpy()
+            let viewModel = HomeworkExplainViewModel(
+                textRecognizer: StubRecognizer(result: .success("She goes to school.")),
+                llmProvider: { spy },
+                mistakeBook: saver
+            )
+            viewModel.loadImage(makeImage())
+            await waitUntil { viewModel.phase == .editing }
+            viewModel.includeImage = includeImage
+            viewModel.startExplanation()
+            await waitUntil { viewModel.phase == .finished }
+
+            viewModel.saveToMistakeBook()
+
+            let data = try #require(saver.savedQuestionImageData)
+            #expect(UIImage(data: data) != nil)
+            #expect(viewModel.isSavedToMistakeBook)
+            #expect(saver.savedHomework.count == 1)
+        }
+    }
+
+    @Test("题图编码失败时不写入或标记成功")
+    func invalidQuestionImageDoesNotSave() async {
+        let saver = MockMistakeBookSaver()
+        let viewModel = HomeworkExplainViewModel(
+            llmProvider: {
+                StubLLMClient(stream: AsyncThrowingStream { continuation in
+                    continuation.yield("讲解内容")
+                    continuation.finish()
+                })
+            },
+            mistakeBook: saver
+        )
+        viewModel.questionText = "Question"
+        viewModel.selectedImage = UIImage()
+        viewModel.startExplanation()
+        await waitUntil { viewModel.phase == .finished }
+
+        viewModel.saveToMistakeBook()
+
+        #expect(saver.savedHomework.isEmpty)
+        #expect(saver.callCount == 0)
+        #expect(!viewModel.isSavedToMistakeBook)
+        #expect(viewModel.errorMessage?.contains("题目图片处理失败") == true)
+    }
+
     @Test("加入错题本失败时提示且不标记已保存")
     func saveToMistakeBookFailureShowsError() async {
         let stream = AsyncThrowingStream<String, Error> { continuation in
@@ -663,5 +713,65 @@ extension HomeworkExplainViewModelTests {
         vm.cancelAll()
         library.delete(id: id)
         #expect(saver.savedHomework.count == 1 && saver.savedHomework.first?.question == "Look")
+    }
+}
+
+extension HomeworkExplainViewModelTests {
+    @Test("拆图错题各自保存小题图片并在源题删除后保留")
+    func splitQuestionImagesSurviveReopenAndSourceDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = ModelConfiguration(url: root.appendingPathComponent("Mistakes.store"), cloudKitDatabase: .none)
+        func openStore() -> MistakeBookStore {
+            MistakeBookStore(containerProvider: {
+                try ModelContainer(for: MistakeRecord.self, ReviewItem.self, configurations: configuration)
+            })
+        }
+        func imageData(size: CGSize, color: UIColor) throws -> Data {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                color.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            return try #require(image.jpegData(compressionQuality: 0.9))
+        }
+
+        let library = HomeworkLibrary(provider: { try HomeworkLibraryTests().memory() })
+        try library.saveWorksheet([
+            WorksheetItem(text: "First crop", kind: nil, data: imageData(size: CGSize(width: 40, height: 20), color: .red)),
+            WorksheetItem(text: "Second crop", kind: nil, data: imageData(size: CGSize(width: 60, height: 30), color: .blue)),
+        ], destination: nil)
+        let entries = Array(library.entries.prefix(2))
+        let store = openStore()
+
+        for entry in entries {
+            let viewModel = HomeworkExplainViewModel(llmProvider: {
+                StubLLMClient(stream: AsyncThrowingStream { continuation in
+                    continuation.yield("讲解内容")
+                    continuation.finish()
+                })
+            }, mistakeBook: store)
+            viewModel.open(entry)
+            viewModel.startExplanation()
+            await waitUntil { viewModel.phase == .finished }
+            viewModel.saveToMistakeBook()
+            #expect(viewModel.isSavedToMistakeBook)
+        }
+        for entry in entries {
+            #expect(library.delete(id: entry.id))
+        }
+
+        let reopened = openStore()
+        #expect(reopened.records.count == 2)
+        for (question, expectedSize) in [
+            ("First crop", CGSize(width: 40, height: 20)),
+            ("Second crop", CGSize(width: 60, height: 30)),
+        ] {
+            let data = try #require(reopened.records.first { $0.questionText == question }?.questionImageData)
+            let image = try #require(UIImage(data: data))
+            #expect(image.size == expectedSize)
+        }
     }
 }

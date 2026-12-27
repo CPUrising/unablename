@@ -79,6 +79,7 @@ struct MistakeSourceTests {
         #expect(store.storageWarning == nil)
         let row = try #require(store.records.first)
         #expect(row.id == id && row.questionText == "Hello" && row.explanationText == "你好")
+        #expect(row.questionImageData == nil)
         #expect(row.sourceID == nil && row.sourceTitle == nil && row.sourcePath == nil)
     }
 }

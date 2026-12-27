@@ -5,7 +5,12 @@ import SwiftData
 @MainActor
 protocol MistakeBookSaving {
     func saveSpeakingResult(_ result: SpeakingAssessmentResult, sample: SpeakingSample?) throws
-    func saveHomeworkResult(question: String, explanation: String, entryID: UUID?) throws
+    func saveHomeworkResult(
+        question: String,
+        explanation: String,
+        questionImageData: Data?,
+        entryID: UUID?
+    ) throws
 }
 
 enum MistakeBookError: LocalizedError, Equatable {
@@ -113,10 +118,16 @@ final class MistakeBookStore: MistakeBookSaving {
         try insertAndSync(records: [record], resetMasteredFor: weakKeys(of: [record]))
     }
 
-    func saveHomeworkResult(question: String, explanation: String, entryID: UUID? = nil) throws {
+    func saveHomeworkResult(
+        question: String,
+        explanation: String,
+        questionImageData: Data? = nil,
+        entryID: UUID? = nil
+    ) throws {
         let record = MistakeRecordFactory.homeworkRecord(
             question: question,
             explanation: explanation,
+            questionImageData: questionImageData,
             createdAt: now()
         )
         if let entryID {

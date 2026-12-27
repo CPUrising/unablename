@@ -14,6 +14,7 @@ struct MistakeSampleDataTests {
         #expect(records.contains { $0.kind == .homework })
         #expect(Set(records.map(\.id)).count == records.count)
         #expect(records.allSatisfy { $0.createdAt <= now })
+        #expect(records.allSatisfy { $0.questionImageData == nil })
     }
 
     @Test("示例数据可生成薄弱词、观察项与趋势")

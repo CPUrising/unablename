@@ -78,6 +78,30 @@ struct MistakeBookStoreTests {
         ])
     }
 
+    @Test("讲题图片与无图记录可从磁盘重开")
+    func questionImagePersistsAcrossReopen() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = ModelConfiguration(url: root.appendingPathComponent("Mistakes.store"), cloudKitDatabase: .none)
+        func openStore() -> MistakeBookStore {
+            MistakeBookStore(now: { self.baseDate }, calendar: reviewCalendar, containerProvider: {
+                try ModelContainer(for: MistakeRecord.self, ReviewItem.self, configurations: configuration)
+            })
+        }
+        let imageData = Data([0x89, 0x50, 0x4E, 0x47])
+        do {
+            let store = openStore()
+            try store.saveHomeworkResult(question: "带图", explanation: "讲解", questionImageData: imageData)
+            try store.saveHomeworkResult(question: "无图", explanation: "讲解")
+        }
+
+        let reopened = openStore()
+        #expect(reopened.records.count == 2)
+        #expect(reopened.records.first { $0.questionText == "带图" }?.questionImageData == imageData)
+        #expect(reopened.records.first { $0.questionText == "无图" }?.questionImageData == nil)
+    }
+
     @Test("删除记录后薄弱词、观察项与复习项同步更新")
     func deletingRecordUpdatesDerivedData() throws {
         let clock = StoreClock(baseDate)

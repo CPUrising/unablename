@@ -410,13 +410,24 @@ final class HomeworkExplainViewModel {
         speaker.stop()
     }
 
-    /// 把当前题目与讲解加入错题本；成功后再点击不会重复保存
+    /// 把当前题目、可用题图与讲解加入错题本；成功后再点击不会重复保存
     func saveToMistakeBook() {
         guard canSaveToMistakeBook, !isSavedToMistakeBook,
               let mistakeBook, let question = explainedQuestion else { return }
         let explanationText = explanation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let questionImageData: Data?
+        if let selectedImage {
+            guard let data = Self.prepareForVision(selectedImage) else {
+                errorMessage = "题目图片处理失败，请重试。"
+                return
+            }
+            questionImageData = data
+        } else {
+            questionImageData = nil
+        }
         do {
             try mistakeBook.saveHomeworkResult(question: question, explanation: explanationText,
+                                               questionImageData: questionImageData,
                                                entryID: saveWarning == nil ? entryID : nil)
             isSavedToMistakeBook = true
             errorMessage = nil

@@ -7,6 +7,7 @@ final class MockMistakeBookSaver: MistakeBookSaving {
     var savedHomework: [(question: String, explanation: String)] = []
     var savedSampleID: String?
     var savedEntryID: UUID?
+    var savedQuestionImageData: Data?
     var error: Error?
     private(set) var callCount = 0
 
@@ -17,10 +18,16 @@ final class MockMistakeBookSaver: MistakeBookSaving {
         savedSpeakingResults.append(result)
     }
 
-    func saveHomeworkResult(question: String, explanation: String, entryID: UUID? = nil) throws {
+    func saveHomeworkResult(
+        question: String,
+        explanation: String,
+        questionImageData: Data? = nil,
+        entryID: UUID? = nil
+    ) throws {
         callCount += 1
         if let error { throw error }
         savedEntryID = entryID
+        savedQuestionImageData = questionImageData
         savedHomework.append((question, explanation))
     }
 }

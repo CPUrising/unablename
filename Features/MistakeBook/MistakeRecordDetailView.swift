@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MistakeRecordDetailView: View {
     let record: MistakeRecord
@@ -130,6 +131,15 @@ struct MistakeRecordDetailView: View {
 
     private var homeworkDetail: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let data = record.questionImageData, let image = UIImage(data: data) {
+                section("题目图片") {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("保存的题目图片")
+                }
+            }
             section("题目") {
                 Text(record.questionText)
             }

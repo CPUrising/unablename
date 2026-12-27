@@ -30,6 +30,7 @@ struct MistakeRecordFactoryTests {
         ])
         #expect(record.questionText.isEmpty)
         #expect(record.explanationText.isEmpty)
+        #expect(record.questionImageData == nil)
     }
 
     @Test("口语记录保留读错与漏读词")
@@ -66,11 +67,13 @@ struct MistakeRecordFactoryTests {
         #expect(record.wordDiffs.count == 3)
     }
 
-    @Test("讲题记录裁剪文本并写入题目与讲解")
+    @Test("讲题记录裁剪文本并写入题目、讲解与图片")
     func homeworkRecordTrimsText() {
+        let imageData = Data([1, 2, 3])
         let record = MistakeRecordFactory.homeworkRecord(
             question: "  I ___ to school.  ",
             explanation: "\n用 go。\n",
+            questionImageData: imageData,
             createdAt: fixedDate
         )
 
@@ -78,6 +81,7 @@ struct MistakeRecordFactoryTests {
         #expect(record.createdAt == fixedDate)
         #expect(record.questionText == "I ___ to school.")
         #expect(record.explanationText == "用 go。")
+        #expect(record.questionImageData == imageData)
         #expect(record.targetSentence.isEmpty)
         #expect(!record.isScored)
         #expect(record.wordDiffs.isEmpty)

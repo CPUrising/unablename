@@ -50,6 +50,7 @@ final class MistakeRecord {
     var wordDiffsJSON: String
     var questionText: String
     var explanationText: String
+    @Attribute(.externalStorage) var questionImageData: Data?
     // 来源类型沿用 kindRaw，标题与路径只记录加入时的状态。
     var sourceID: String?
     var sourceTitle: String?
@@ -69,7 +70,8 @@ final class MistakeRecord {
         confirmedCorrectCount: Int,
         wordDiffsJSON: String,
         questionText: String,
-        explanationText: String
+        explanationText: String,
+        questionImageData: Data? = nil
     ) {
         self.id = id
         self.kindRaw = kindRaw
@@ -85,6 +87,7 @@ final class MistakeRecord {
         self.wordDiffsJSON = wordDiffsJSON
         self.questionText = questionText
         self.explanationText = explanationText
+        self.questionImageData = questionImageData
     }
 
     var kind: MistakeRecordKind {

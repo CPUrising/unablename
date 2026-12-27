@@ -39,6 +39,7 @@ enum MistakeRecordFactory {
     static func homeworkRecord(
         question: String,
         explanation: String,
+        questionImageData: Data? = nil,
         createdAt: Date = Date()
     ) -> MistakeRecord {
         MistakeRecord(
@@ -55,7 +56,8 @@ enum MistakeRecordFactory {
             confirmedCorrectCount: 0,
             wordDiffsJSON: "[]",
             questionText: question.trimmingCharacters(in: .whitespacesAndNewlines),
-            explanationText: explanation.trimmingCharacters(in: .whitespacesAndNewlines)
+            explanationText: explanation.trimmingCharacters(in: .whitespacesAndNewlines),
+            questionImageData: questionImageData
         )
     }
 }
