@@ -65,6 +65,17 @@ final class LearningHistory {
         }
     }
 
+    var latestReadingDates: [String: Date] {
+        var dates: [String: Date] = [:]
+        let decoder = JSONDecoder()
+        for event in events {
+            guard let data = event.reading,
+                  let key = (try? decoder.decode(EvaluationSnapshot.self, from: data))?.sampleKey else { continue }
+            dates[key] = max(dates[key] ?? .distantPast, event.date)
+        }
+        return dates
+    }
+
     var report: SavedLearningSummary {
         var readings: [UUID: EvaluationSnapshot] = [:]
         var homework = 0

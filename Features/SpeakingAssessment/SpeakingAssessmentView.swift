@@ -4,10 +4,14 @@ import UniformTypeIdentifiers
 
 struct SpeakingAssessmentView: View {
     @Environment(LearningFolderStore.self) private var folders
+    @State private var browser = SpeakingBrowse()
+    @State private var missingFolder = false
     @State private var folderRequest: FolderRequest?
     @State private var viewModel: SpeakingAssessmentViewModel
     @State private var importViewModel: CustomSampleImportViewModel
     @State private var showingDetail = false
+    @State private var failedPlacement: String?
+    @State private var destination: UUID?
     @State private var addingSample = false
     @State private var choosingReading = false
     @State private var isImportSheetPresented = false
@@ -37,23 +41,37 @@ struct SpeakingAssessmentView: View {
                     .padding(CoachTheme.Space.page)
                     .background(CoachTheme.lavender.gradient, in: RoundedRectangle(cornerRadius: CoachTheme.cardRadius))
 
-                    CoachButton(title: "添加跟读素材") { addingSample = true }
+                    CoachButton(title: "添加跟读素材") {
+                        destination = browser.scope.id
+                        addingSample = true
+                    }
                     Text("选择示范音频，识别后可修改句子。")
                         .font(CoachTheme.note).foregroundStyle(CoachTheme.muted)
                     if let warning = viewModel.storageWarning { storageWarningBanner(warning) }
                     if let error = viewModel.errorMessage { errorBanner(error) }
-                    FolderManagerButton(request: $folderRequest)
-                    Text("我的句子 · \(viewModel.samples.count)").font(CoachTheme.action)
-                        .padding(.top, CoachTheme.Space.small)
-                    ForEach(viewModel.samples) { sample in
-                        targetRow(sample)
+                    if let key = failedPlacement, folders.tree.assignments[.reading(key)] == nil,
+                       let sample = viewModel.samples.first(where: { $0.id == key }) {
+                        storageWarningBanner("「\(sample.fileName)」已保存，归类失败。")
+                        Button("重新选择文件夹") { folderRequest = .assign(.reading(key)) }
                     }
+                    folderControls
+                    recentSamples
+                    sampleList
                 }
                 .padding(CoachTheme.Space.page)
             }
             .background(CoachTheme.canvas)
             .foregroundStyle(CoachTheme.ink)
             .navigationTitle("口语跟读")
+            .onChange(of: folders.tree.assignments) { _, assignments in
+                if let key = failedPlacement, assignments[.reading(key)] != nil { failedPlacement = nil }
+            }
+            .onChange(of: folders.tree.folders) { _, items in
+                if let id = browser.scope.id, items[id] == nil {
+                    browser.scope = .all
+                    missingFolder = true
+                }
+            }
             .sheet(item: $folderRequest) { FolderBrowser(request: $0) }
             .navigationDestination(isPresented: $showingDetail) { readingDetail }
             .onChange(of: showingDetail) { _, _ in
@@ -77,8 +95,10 @@ struct SpeakingAssessmentView: View {
             }) {
                 CustomSampleImportSheet(
                     viewModel: importViewModel,
+                    destination: $destination,
                     onSaved: { record in
                         viewModel.handleCustomSampleSaved(record)
+                        placeImport(record.id)
                     },
                     onReselect: {
                         shouldReselectAfterImport = true
@@ -506,5 +526,111 @@ struct SpeakingAssessmentView: View {
         if let url = URL(string: UIApplication.openSettingsURLString) {
             openURL(url)
         }
+    }
+}
+
+private extension SpeakingAssessmentView {
+    func placeImport(_ id: UUID) {
+        missingFolder = false
+        do {
+            try browser.placeImport(id, destination: destination, store: folders)
+            failedPlacement = nil
+        } catch {
+            failedPlacement = SpeakingSample.customKey(id)
+        }
+    }
+
+    @ViewBuilder var folderControls: some View {
+        let tree = folders.tree
+        let path = tree.path(to: browser.scope.id)
+        HStack {
+            if folders.available {
+                Menu {
+                    Button("全部素材") { navigate(.all) }
+                    Button("未归类") { navigate(.unfiled) }
+                    ForEach(tree.children(of: browser.scope.id)) { child in
+                        Button(child.name, systemImage: "folder") { navigate(.folder(child.id)) }
+                    }
+                } label: {
+                    Label(browser.scope == .unfiled ? "未归类" : path.last?.name ?? "全部素材",
+                          systemImage: "folder").frame(minHeight: 44)
+                }
+            }
+            Spacer()
+            FolderManagerButton(request: $folderRequest)
+        }
+        if browser.scope != .all {
+            Button {
+                navigate(path.last?.parent.map(SpeakingBrowse.Scope.folder) ?? .all)
+            } label: {
+                Label((["全部素材"] + (browser.scope == .unfiled ? ["未归类"] : path.map(\.name)))
+                    .joined(separator: " / "), systemImage: "chevron.left")
+                    .font(CoachTheme.note).frame(minHeight: 44)
+            }
+        }
+        if missingFolder { storageWarningBanner("文件夹已失效，已返回全部素材。") }
+    }
+
+    func navigate(_ scope: SpeakingBrowse.Scope) {
+        browser.scope = scope
+        missingFolder = false
+    }
+
+    @ViewBuilder var recentSamples: some View {
+        let rows = browser.recent(viewModel.samples, dates: viewModel.readingDates)
+        if !rows.isEmpty {
+            Text("最近练习").font(CoachTheme.action)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(rows) { sample in
+                        Button {
+                            viewModel.selectSample(sample)
+                            showingDetail = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(sample.text).lineLimit(2).multilineTextAlignment(.leading)
+                                audioMetaLabel(sample)
+                            }
+                            .frame(width: 172, alignment: .leading).padding(12)
+                            .background(CoachTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private extension SpeakingAssessmentView {
+    @ViewBuilder var sampleList: some View {
+        let added = (viewModel.customStore?.records ?? []).reduce(into: [String: Date]()) {
+            $0[SpeakingSample.customKey($1.id)] = $1.createdAt
+        }
+        let rows = browser.results(viewModel.samples, tree: folders.tree, dates: viewModel.readingDates, added: added)
+        HStack {
+            Text("我的句子 · \(rows.count)").font(CoachTheme.action)
+            Spacer()
+            Menu {
+                Picker("排序", selection: $browser.order) {
+                    ForEach(SpeakingBrowse.Order.allCases, id: \.self) { order in
+                        Text(order.rawValue).tag(order)
+                    }
+                }
+            } label: {
+                Label(browser.order.rawValue, systemImage: "arrow.up.arrow.down").frame(minHeight: 44)
+            }
+        }
+        HStack {
+            TextField("搜索原句、标题或文件名", text: $browser.search)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            if !browser.search.isEmpty {
+                Button("清空") { browser.search = "" }.frame(minHeight: 44)
+            }
+        }
+        if rows.isEmpty {
+            Text(browser.keyword.isEmpty ? "这里还没有句子，点上方「添加跟读素材」导入音频。" : "没有找到匹配的句子，试试其他关键词。")
+                .foregroundStyle(CoachTheme.muted)
+        }
+        ForEach(rows) { sample in targetRow(sample) }
     }
 }

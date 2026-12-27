@@ -2,6 +2,8 @@ import SwiftUI
 
 struct CustomSampleImportSheet: View {
     @Bindable var viewModel: CustomSampleImportViewModel
+    @Environment(LearningFolderStore.self) private var folders
+    @Binding var destination: UUID?
     let onSaved: (CustomSpeakingSampleRecord) -> Void
     let onReselect: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -119,6 +121,20 @@ struct CustomSampleImportSheet: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+            }
+
+            if folders.available {
+                let paths = folders.tree.folders.values.map { folder in
+                    (id: folder.id, title: folders.tree.path(to: folder.id).map(\.name).joined(separator: " / "))
+                }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                Picker("保存到", selection: $destination) {
+                    Text("未归类").tag(nil as UUID?)
+                    ForEach(paths, id: \.id) { item in
+                        Text(item.title).tag(Optional(item.id))
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(minHeight: 44)
             }
 
             Button {

@@ -1495,6 +1495,7 @@ extension SpeakingAssessmentViewModelTests {
         #expect(!player.isPlaying && vm.phase == .ready && !vm.hasUserAudio)
         #expect(!FileManager.default.fileExists(atPath: pending.path))
         #expect(vm.attempts.isEmpty && history.report.speakingCount == 0)
+        #expect(vm.readingDates.isEmpty && history.latestReadingDates.isEmpty)
         for n in 1...2 {
             await vm.importAudioFile(from: url)
             #expect(history.report.speakingCount == n - 1)
@@ -1502,6 +1503,9 @@ extension SpeakingAssessmentViewModelTests {
             await waitUntil { vm.phase == .result }
             #expect(vm.phase == .result)
             #expect(history.report.speakingCount == n)
+            #expect(vm.readingDates.count == 1 && vm.readingDates[vm.selectedSample.id] != nil)
+            #expect(vm.readingDates == history.latestReadingDates)
+            #expect(samples.records.isEmpty)
             vm.retryRecording()
         }
     }

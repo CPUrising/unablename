@@ -56,6 +56,8 @@ final class SpeakingAssessmentViewModel {
     private(set) var historyFailed = false
     private var activeEvaluationSampleID: UUID?
     private var activeEvaluationSnapshotID: UUID?
+    private var evaluationDate: Date?
+    private(set) var readingDates: [String: Date] = [:]
 
     init(
         samples: [SpeakingSample] = SpeakingSamples.all,
@@ -82,6 +84,11 @@ final class SpeakingAssessmentViewModel {
         self.selectedSample = resolvedSamples[0]
         self.customStore = customStore
         self.history = history
+        var dates = history?.latestReadingDates ?? [:]
+        for record in customStore?.records ?? [] {
+            dates[SpeakingSample.customKey(record.id)] = record.evaluationHistory.map(\.date).max()
+        }
+        self.readingDates = dates
         self.audioRecorder = audioRecorder ?? SystemAudioRecorder()
         self.speechRecognizer = speechRecognizer ?? SpeechFrameworkRecognizer()
         self.demonstrationPlayer = demonstrationPlayer ?? DemonstrationPlayer()
@@ -612,6 +619,7 @@ final class SpeakingAssessmentViewModel {
         historyFailed = false
         activeEvaluationSampleID = nil
         activeEvaluationSnapshotID = nil
+        evaluationDate = nil
     }
 
     private func reloadSamples() {
@@ -644,7 +652,10 @@ final class SpeakingAssessmentViewModel {
 
     /// 同一轮的重试和改判沿用原标识，收藏独立于历史。
     private func recordEvaluationHistory(for result: SpeakingAssessmentResult) {
-        let snapshot = EvaluationSnapshot(id: activeEvaluationSnapshotID ?? UUID(), result: result)
+        var snapshot = EvaluationSnapshot(id: activeEvaluationSnapshotID ?? UUID(),
+                                          date: evaluationDate ?? Date(), result: result)
+        snapshot.sampleKey = selectedSample.id
+        evaluationDate = snapshot.date
         activeEvaluationSnapshotID = snapshot.id
         do {
             if let sampleID = selectedSample.customID, let customStore {
@@ -657,6 +668,7 @@ final class SpeakingAssessmentViewModel {
             } else {
                 try history?.recordReading(snapshot)
             }
+            readingDates[selectedSample.id] = snapshot.date
             if historyFailed { errorMessage = nil }
             historyFailed = false
         } catch {

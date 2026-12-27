@@ -125,6 +125,7 @@ struct EvaluationSnapshot: Codable, Equatable, Sendable {
     let unclearWordCount: Int
     let isHumanAdjusted: Bool
     let words: [EvaluationWordSnapshot]
+    var sampleKey: String?
     var targetSentence: String?
 
     init(
