@@ -872,6 +872,7 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.saveToMistakeBook()
         #expect(viewModel.isSavedToMistakeBook)
         #expect(saver.savedSpeakingResults.count == 1)
+        #expect(saver.savedSampleID == viewModel.selectedSample.id)
         #expect(saver.savedSpeakingResults.first?.referenceText == viewModel.selectedSample.text)
 
         viewModel.saveToMistakeBook()

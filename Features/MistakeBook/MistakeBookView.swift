@@ -4,6 +4,8 @@ import SwiftUI
 struct MistakeBookView: View {
     private static let maxChartWords = 8
 
+    @Environment(HomeworkLibrary.self) private var library
+    @Environment(LearningFolderStore.self) private var folders
     @Environment(MistakeBookStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var demo: MistakeBookStore?
@@ -14,6 +16,8 @@ struct MistakeBookView: View {
 
     @ScaledMetric(relativeTo: .caption) private var wordRowHeight: CGFloat = 30
     @ScaledMetric(relativeTo: .caption) private var trendHeight: CGFloat = 160
+    @State private var sourceScope = MistakeScope.all
+    @State private var choosingSource = false
     @State private var showingReport = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -59,6 +63,12 @@ struct MistakeBookView: View {
                         Button("退出演示") { dismiss() }
                     }
                 }
+            }
+            .sheet(isPresented: $choosingSource) {
+                MistakeSourcePicker(scope: $sourceScope)
+            }
+            .onChange(of: folders.tree.folders) { _, items in
+                if case .folder(let id) = sourceScope, items[id] == nil { sourceScope = .all }
             }
             .sheet(isPresented: $presentingDemo) {
                 if let demo {
@@ -280,21 +290,37 @@ struct MistakeBookView: View {
     }
 
     private var recordsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("最近记录（\(store.records.count)）")
-                .font(.headline)
-            ForEach(store.records) { record in
+        let sources = MistakeSources(folders: folders, library: library, history: history)
+        let rows = sources.rows(store.records, scope: sourceScope)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("最近记录（\(rows.count)）").font(.headline)
+                Spacer()
+                if !store.isDemo {
+                    Button {
+                        choosingSource = true
+                    } label: {
+                        Label(sourceScope.title(in: folders.tree), systemImage: "line.3.horizontal.decrease.circle")
+                            .multilineTextAlignment(.trailing).frame(minHeight: 44)
+                    }
+                }
+            }
+            if rows.isEmpty {
+                Text("这个范围内暂无错题。").foregroundStyle(.secondary)
+                Button("查看全部记录") { sourceScope = .all }
+            }
+            ForEach(rows) { row in
                 NavigationLink {
-                    MistakeRecordDetailView(record: record)
+                    MistakeRecordDetailView(record: row.record, history: history)
                 } label: {
-                    recordRow(record)
+                    recordRow(row.record, source: row.source)
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
-    private func recordRow(_ record: MistakeRecord) -> some View {
+    private func recordRow(_ record: MistakeRecord, source: MistakeSource) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Label(kindTitle(record.kind), systemImage: kindIcon(record.kind))
@@ -305,6 +331,7 @@ struct MistakeBookView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            if !store.isDemo { MistakeSourceLabel(record: record, source: source, compact: true) }
             Text(summary(for: record))
                 .font(.footnote)
                 .multilineTextAlignment(.leading)

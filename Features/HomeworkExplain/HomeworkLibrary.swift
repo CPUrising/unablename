@@ -20,6 +20,8 @@ final class HomeworkEntry {
     var sampleID: String?
     @Attribute(.externalStorage) var worksheetImage: Data?
     @Attribute(.externalStorage) var explanationData: Data?
+    // 与题目合并同一次提交，保留历次来源以供错题追溯。
+    var mergedSourceIDs: [UUID]?
     var separateImage: Bool?
     var submitted: Date
 
@@ -69,6 +71,7 @@ final class HomeworkLibrary {
     private(set) var entries: [HomeworkEntry] = []
     private(set) var warning: String?
     private var context: ModelContext?
+    var available: Bool { context != nil }
     private let folders: LearningFolderStore?
     private let commit: (ModelContext) throws -> Void
 
@@ -211,6 +214,7 @@ final class HomeworkLibrary {
                 warning = "合并讲解失败，原题和讲解已保留。"
                 return nil
             }
+            entry.mergedSourceIDs = (entry.mergedSourceIDs ?? []) + [original.id] + (original.mergedSourceIDs ?? [])
             context.delete(original)
         }
         if usingImage { entry.separateImage = true }

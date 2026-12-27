@@ -387,7 +387,8 @@ final class HomeworkExplainViewModel {
               let mistakeBook, let question = explainedQuestion else { return }
         let explanationText = explanation.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try mistakeBook.saveHomeworkResult(question: question, explanation: explanationText)
+            try mistakeBook.saveHomeworkResult(question: question, explanation: explanationText,
+                                               entryID: saveWarning == nil ? entryID : nil)
             isSavedToMistakeBook = true
             errorMessage = nil
         } catch {

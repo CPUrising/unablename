@@ -2,6 +2,9 @@ import SwiftUI
 
 struct MistakeRecordDetailView: View {
     let record: MistakeRecord
+    let history: LearningHistory?
+    @Environment(HomeworkLibrary.self) private var library
+    @Environment(LearningFolderStore.self) private var folders
     @Environment(MistakeBookStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var isDeleteConfirmPresented = false
@@ -20,6 +23,10 @@ struct MistakeRecordDetailView: View {
                 }
 
                 header
+                if !store.isDemo {
+                    let sources = MistakeSources(folders: folders, library: library, history: history)
+                    MistakeSourceLabel(record: record, source: sources.resolve(record))
+                }
 
                 if record.kind == .speaking {
                     speakingDetail
@@ -45,7 +52,7 @@ struct MistakeRecordDetailView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("删除后相关的薄弱词、观察项与复习进度会重新计算。")
+            Text("仅删除这条错题，原资料保留。相关薄弱词、观察项与复习进度会重新计算。")
         }
     }
 

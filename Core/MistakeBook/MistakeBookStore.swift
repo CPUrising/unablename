@@ -4,8 +4,8 @@ import SwiftData
 
 @MainActor
 protocol MistakeBookSaving {
-    func saveSpeakingResult(_ result: SpeakingAssessmentResult) throws
-    func saveHomeworkResult(question: String, explanation: String) throws
+    func saveSpeakingResult(_ result: SpeakingAssessmentResult, sample: SpeakingSample?) throws
+    func saveHomeworkResult(question: String, explanation: String, entryID: UUID?) throws
 }
 
 enum MistakeBookError: LocalizedError, Equatable {
@@ -32,12 +32,14 @@ final class MistakeBookStore: MistakeBookSaving {
     private(set) var reviewItems: [ReviewItem] = []
     private(set) var storageWarning: String?
 
+    private let folders: LearningFolderStore?
     let isDemo: Bool
     private var context: ModelContext?
     private let now: () -> Date
     private let calendar: Calendar
 
     init(
+        folders: LearningFolderStore? = nil,
         isDemo: Bool = false,
         migrationSave: @escaping (ModelContext) throws -> Void = { try $0.save() },
         now: @escaping () -> Date = { Date() },
@@ -53,6 +55,7 @@ final class MistakeBookStore: MistakeBookSaving {
             )
         }
     ) {
+        self.folders = folders
         self.isDemo = isDemo
         self.now = now
         self.calendar = calendar
@@ -99,17 +102,29 @@ final class MistakeBookStore: MistakeBookSaving {
         MistakeReportBuilder.targetSentences(forWord: word, from: records)
     }
 
-    func saveSpeakingResult(_ result: SpeakingAssessmentResult) throws {
+    func saveSpeakingResult(_ result: SpeakingAssessmentResult, sample: SpeakingSample? = nil) throws {
         let record = MistakeRecordFactory.speakingRecord(from: result, createdAt: now())
+        if let sample {
+            let key = MaterialKey.reading(sample.id)
+            record.sourceID = sample.id
+            record.sourceTitle = folders?.tree.titles[key] ?? sample.fileName
+            if folders?.available == true { record.sourcePath = folders?.tree.title(for: key) }
+        }
         try insertAndSync(records: [record], resetMasteredFor: weakKeys(of: [record]))
     }
 
-    func saveHomeworkResult(question: String, explanation: String) throws {
+    func saveHomeworkResult(question: String, explanation: String, entryID: UUID? = nil) throws {
         let record = MistakeRecordFactory.homeworkRecord(
             question: question,
             explanation: explanation,
             createdAt: now()
         )
+        if let entryID {
+            let key = MaterialKey.homework(entryID)
+            record.sourceID = entryID.uuidString
+            record.sourceTitle = folders?.tree.titles[key] ?? question
+            if folders?.available == true { record.sourcePath = folders?.tree.title(for: key) }
+        }
         try insertAndSync(records: [record], resetMasteredFor: [])
     }
 

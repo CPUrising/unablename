@@ -594,6 +594,7 @@ extension HomeworkExplainViewModelTests {
         vm.saveToMistakeBook()
         let entry = try #require(library.entries.first)
         let id = entry.id
+        #expect(saver.savedEntryID == id)
         #expect(entry.worksheetImage == nil)
         spy.sent = []
         vm.open(entry)

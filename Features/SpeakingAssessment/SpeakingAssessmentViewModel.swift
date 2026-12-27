@@ -347,7 +347,7 @@ final class SpeakingAssessmentViewModel {
     func saveToMistakeBook() {
         guard let assessment, !isSavedToMistakeBook, let mistakeBook else { return }
         do {
-            try mistakeBook.saveSpeakingResult(assessment)
+            try mistakeBook.saveSpeakingResult(assessment, sample: selectedSample)
             isSavedToMistakeBook = true
             errorMessage = nil
         } catch {

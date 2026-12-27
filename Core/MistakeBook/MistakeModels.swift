@@ -50,6 +50,10 @@ final class MistakeRecord {
     var wordDiffsJSON: String
     var questionText: String
     var explanationText: String
+    // 来源类型沿用 kindRaw，标题与路径只记录加入时的状态。
+    var sourceID: String?
+    var sourceTitle: String?
+    var sourcePath: String?
 
     init(
         id: UUID,
