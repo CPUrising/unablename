@@ -37,8 +37,10 @@ struct OpenAICompatibleLLMClient: LLMStreaming, LLMChatStreaming {
         return configuration
     }
 
-    static func makeDefaultSession() -> URLSession {
-        URLSession(configuration: makeDefaultConfiguration())
+    private static let sharedSession = makeSession()
+    static func makeDefaultSession() -> URLSession { sharedSession }
+    private static func makeSession() -> URLSession {
+        URLSession(configuration: makeDefaultConfiguration(), delegate: RejectModelRedirects(), delegateQueue: nil)
     }
 
     func streamChat(messages: [LLMMessage]) -> AsyncThrowingStream<String, Error> {

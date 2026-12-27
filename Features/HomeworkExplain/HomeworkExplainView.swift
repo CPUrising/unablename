@@ -72,6 +72,7 @@ struct HomeworkExplainView: View {
             .background(CoachTheme.canvas)
             .foregroundStyle(CoachTheme.ink)
             .navigationTitle("拍照讲题")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { ModelSettingsButton() } }
             .onChange(of: scope) { selection.clear() }
             .onChange(of: query) { selection.clear() }
             .onChange(of: filter) { selection.clear() }

@@ -147,3 +147,37 @@ extension SentenceSplitTests {
         #expect(draft.duplicates(in: SpeakingSamples.all, file: "M06-English.wav") == [draft.clips[2].id])
     }
 }
+
+extension ClipBatchTests {
+    @Test func splitFolderRetryAndScope() throws {
+        var fail = false
+        let store = LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true)) { context in
+            if fail { throw FolderIssue.save }
+            try context.save()
+        }
+        try store.update { try $0.create("Book") }
+        let parent = try #require(store.tree.folders.keys.first)
+        let records = draft.clips.map {
+            CustomSpeakingSampleRecord(confirmedText: $0.text, originalRecognizedText: nil,
+                                       audioFileName: "clip.caf", duration: $0.duration)
+        }
+        var folder = SplitFolder(parent: parent, file: "Unit.1.mp3")
+        #expect(folder.title == "Unit.1")
+        fail = true
+        #expect(throws: FolderIssue.save) { try folder.place(records, in: store) }
+        #expect(store.tree.folders.count == 1 && store.tree.assignments.isEmpty)
+        fail = false
+        let id = try folder.place(records, in: store)
+        folder.name = " unit.1 "
+        #expect(try folder.place(records, in: store) == id)
+        #expect(store.tree.folders[id]?.parent == parent)
+        #expect(store.tree.assignments.count == 2)
+        let sample = SpeakingSample(customID: records[0].id, text: "Hi", audioURL: root, fileName: "clip.caf")
+        #expect(folder.contents([sample], in: store.tree).count == 1)
+        folder.parent = nil
+        #expect(folder.contents([sample], in: store.tree).isEmpty)
+        folder.parent = UUID()
+        #expect(throws: FolderIssue.missing) { try folder.place(records, in: store) }
+        #expect(store.tree.folders.count == 2)
+    }
+}

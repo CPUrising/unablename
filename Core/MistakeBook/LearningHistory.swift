@@ -76,7 +76,9 @@ final class LearningHistory {
         return dates
     }
 
-    var report: SavedLearningSummary {
+    var report: SavedLearningSummary { report(wordDates: nil) }
+
+    func report(wordDates: Range<Date>?) -> SavedLearningSummary {
         var readings: [UUID: EvaluationSnapshot] = [:]
         var homework = 0
         for event in events {
@@ -91,6 +93,6 @@ final class LearningHistory {
                 readings[snapshot.id] = snapshot
             }
         }
-        return SavedLearningSummary(homework: homework, readings: Array(readings.values))
+        return SavedLearningSummary(homework: homework, readings: Array(readings.values), wordDates: wordDates)
     }
 }

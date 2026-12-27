@@ -32,7 +32,10 @@ final class CustomSampleImportViewModel {
 
     private let store: CustomSampleStoring
     private let speechRecognizer: SpeechRecognizing
-    private let audioTranscriber: AudioTranscribing?
+    private let suppliedTranscriber: AudioTranscribing?
+    private var audioTranscriber: AudioTranscribing? {
+        suppliedTranscriber ?? Self.makeDefaultTranscriber()
+    }
     private let durationProvider: (URL) -> TimeInterval?
     private let qualityProvider: @Sendable (URL) -> AudioQualityMetrics?
     private let tempDirectory: URL
@@ -44,7 +47,7 @@ final class CustomSampleImportViewModel {
     private var tempFileURL: URL?
 
     nonisolated static func makeDefaultTranscriber() -> AudioTranscribing? {
-        guard let configuration = try? AudioTranscriptionConfiguration.loadFromBundle() else {
+        guard let configuration = try? ModelSettings.shared.load(.audio)?.audio else {
             return nil
         }
         return OpenAICompatibleAudioTranscriber(configuration: configuration)
@@ -53,7 +56,7 @@ final class CustomSampleImportViewModel {
     init(
         store: CustomSampleStoring,
         speechRecognizer: SpeechRecognizing = SpeechFrameworkRecognizer(),
-        audioTranscriber: AudioTranscribing? = CustomSampleImportViewModel.makeDefaultTranscriber(),
+        audioTranscriber: AudioTranscribing? = nil,
         durationProvider: @escaping (URL) -> TimeInterval? = { AudioFileValidator.duration(of: $0) },
         qualityProvider: @escaping @Sendable (URL) -> AudioQualityMetrics? = { AudioQualityAnalyzer.measure(url: $0) },
         tempDirectory: URL = FileManager.default.temporaryDirectory,
@@ -62,7 +65,7 @@ final class CustomSampleImportViewModel {
     ) {
         self.store = store
         self.speechRecognizer = speechRecognizer
-        self.audioTranscriber = audioTranscriber
+        self.suppliedTranscriber = audioTranscriber
         self.durationProvider = durationProvider
         self.qualityProvider = qualityProvider
         self.tempDirectory = tempDirectory

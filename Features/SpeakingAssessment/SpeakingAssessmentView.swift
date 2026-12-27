@@ -67,6 +67,7 @@ struct SpeakingAssessmentView: View {
             .background(CoachTheme.canvas)
             .foregroundStyle(CoachTheme.ink)
             .navigationTitle("口语跟读")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { ModelSettingsButton() } }
             .onChange(of: browser.scope) { selection.clear() }
             .onChange(of: browser.favoritesOnly) { selection.clear() }
             .onChange(of: browser.search) { selection.clear() }
@@ -158,7 +159,7 @@ struct SpeakingAssessmentView: View {
                 VStack(spacing: CoachTheme.Space.page) {
                     if viewModel.isRecording {
                         CoachIcon(kind: .microphone).id("recordingStart")
-                        Text(viewModel.selectedSample.text)
+                        Text(viewModel.selectedSample?.text ?? "")
                             .font(CoachTheme.pageTitle)
                             .foregroundStyle(CoachTheme.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -166,7 +167,7 @@ struct SpeakingAssessmentView: View {
                     } else if viewModel.phase == .preview {
                         CoachCard {
                             Label("朗读已就绪", systemImage: "waveform").font(CoachTheme.sectionTitle)
-                            Text(viewModel.selectedSample.text).font(.title3)
+                            Text(viewModel.selectedSample?.text ?? "").font(.title3)
                             Text("可以直接开始评测，也可以先听听自己的朗读。")
                                 .foregroundStyle(CoachTheme.muted)
                             userAudioPlaybackButton
@@ -221,7 +222,7 @@ struct SpeakingAssessmentView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("选择文件夹", systemImage: "folder") {
-                            detailFolderRequest = .assign(.reading(viewModel.selectedSample.id))
+                            if let sample = viewModel.selectedSample { detailFolderRequest = .assign(.reading(sample.id)) }
                         }
                         .disabled(!folders.available)
                     } label: {
@@ -244,7 +245,7 @@ struct SpeakingAssessmentView: View {
                 if let plan = viewModel.practicePlan {
                     PracticeView(
                         plan: plan,
-                        demoAudioURL: viewModel.selectedSample.demoAudioURL(),
+                        demoAudioURL: viewModel.selectedSample?.demoAudioURL(),
                         onRetake: viewModel.prepareRetake,
                         onFinish: viewModel.finishPractice
                     )
@@ -363,10 +364,10 @@ struct SpeakingAssessmentView: View {
     private var targetCard: some View {
         CoachCard {
             Text("跟读原句").font(CoachTheme.action).foregroundStyle(CoachTheme.muted)
-            Text(viewModel.selectedSample.text)
+            Text(viewModel.selectedSample?.text ?? "")
                 .font(CoachTheme.sectionTitle)
                 .fixedSize(horizontal: false, vertical: true)
-            audioMetaLabel(viewModel.selectedSample)
+            if let sample = viewModel.selectedSample { audioMetaLabel(sample) }
             CoachButton(title: viewModel.isPlayingDemo ? "停止示范" : "听示范朗读",
                         emphasis: .secondary, action: viewModel.toggleDemonstration)
         }
@@ -452,7 +453,7 @@ struct SpeakingAssessmentView: View {
                 }
                 nextAction(summary.next)
             }
-            ReadingFeedbackCard(result: result) { id, choice in
+            ReadingFeedbackCard(result: result, beforeListening: viewModel.stopForWordPlayback) { id, choice in
                 viewModel.overrideWord(id: id, decision: choice)
             }
             CoachCard {

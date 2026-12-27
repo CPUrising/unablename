@@ -46,3 +46,15 @@ extension ReadingFeedbackTests {
         #expect(summary.next == .practice)
     }
 }
+
+extension ReadingFeedbackTests {
+    @Test func summaryLeavesDetailsToWordButtons() {
+        let reading = result([.correct, .substituted(heard: "so"), .missing, .unclear(heard: "no")])
+        let summary = LocalAdviceBuilder.build(from: reading, includeWordList: false)
+        #expect(!summary.isEmpty)
+        #expect(!summary.contains("go") && !summary.contains("so") && !summary.contains("no"))
+        let words = reading.words.map(EvaluationWordSnapshot.init(word:))
+        #expect(words.map(\.heard) == [nil, "so", nil, "no"])
+        #expect(words.map(\.status) == [.correct, .substituted, .missing, .unclear])
+    }
+}

@@ -1,7 +1,7 @@
 import Foundation
 
 enum LocalAdviceBuilder {
-    static func build(from result: SpeakingAssessmentResult) -> String {
+    static func build(from result: SpeakingAssessmentResult, includeWordList: Bool = true) -> String {
         if result.isInsufficient {
             return "这次能听清的内容太少，本次没有评分。请靠近手机、在安静环境完整朗读整句，或重新选择更清晰的音频文件。"
         }
@@ -30,25 +30,29 @@ enum LocalAdviceBuilder {
 
         if !missingWords.isEmpty {
             suggestions.append(
-                "漏读了 \(missingWords.count) 个词：\(missingWords.joined(separator: "、"))。可以先听示范，再逐词跟读，注意不要跳词。"
+                includeWordList ? "漏读了 \(missingWords.count) 个词：\(missingWords.joined(separator: "、"))。可以先听示范，再逐词跟读，注意不要跳词。"
+                    : "先听一遍示范，再逐词跟读，注意不要跳词。"
             )
         }
 
         if !substitutedWords.isEmpty {
             suggestions.append(
-                "这些词可能读得不够准确：\(substitutedWords.joined(separator: "、"))。放慢一点速度，模仿示范的发音多读几遍。"
+                includeWordList ? "这些词可能读得不够准确：\(substitutedWords.joined(separator: "、"))。放慢一点速度，模仿示范的发音多读几遍。"
+                    : "放慢一点速度，听示范后再把整句读一遍。"
             )
         }
 
         if !unclearWords.isEmpty {
             suggestions.append(
-                "这些词这次没听清（本次未评，不计分）：\(unclearWords.joined(separator: "、"))。可以在安静环境靠近手机再读一遍，让系统听得更清楚。"
+                includeWordList ? "这些词这次没听清（本次未评，不计分）：\(unclearWords.joined(separator: "、"))。可以在安静环境靠近手机再读一遍，让系统听得更清楚。"
+                    : "有些词没听清，本次未评。可以在安静的地方靠近手机再读一遍。"
             )
         }
 
         if !result.extraWords.isEmpty {
             suggestions.append(
-                "多读了：\(result.extraWords.joined(separator: "、"))。跟读时只读出目标句中的词。"
+                includeWordList ? "多读了：\(result.extraWords.joined(separator: "、"))。跟读时只读出目标句中的词。"
+                    : "跟读时只读出目标句中的词。"
             )
         }
 

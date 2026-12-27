@@ -89,10 +89,6 @@ final class HomeworkLibrary {
             db.autosaveEnabled = false
             if try db.fetchCount(FetchDescriptor<HomeworkInitialization>()) == 0 {
                 db.insert(HomeworkInitialization())
-                for (index, sample) in HomeworkSamples.all.enumerated() {
-                    db.insert(HomeworkEntry(question: sample.title, sampleID: sample.id,
-                                            submitted: Date(timeIntervalSince1970: -Double(index))))
-                }
                 try db.save()
             }
             entries = try Self.fetch(db)

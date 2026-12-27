@@ -100,7 +100,21 @@ enum MistakeReportBuilder {
     }
 }
 
+enum WeakWordPeriod: Int, CaseIterable {
+    case three = 3, week = 7, month = 30
+
+    var title: String { self == .month ? "最近一个月" : "最近\(rawValue)天" }
+
+    func dates(through now: Date, calendar: Calendar = .current) -> Range<Date> {
+        let today = calendar.startOfDay(for: now)
+        let start = calendar.date(byAdding: .day, value: 1 - rawValue, to: today)!
+        let end = calendar.date(byAdding: .day, value: 1, to: today)!
+        return start..<end
+    }
+}
+
 struct SavedLearningSummary {
+    let periodCount: Int
     let homeworkCount: Int
     let entries: [ReadingHistoryEntry]
     var speakingCount: Int { entries.count }
@@ -123,14 +137,22 @@ struct SavedLearningSummary {
     }
     let points: [ReadingPoint]
 
-    init(homework: Int, readings: [EvaluationSnapshot]) {
+    init(homework: Int, readings: [EvaluationSnapshot], wordDates: Range<Date>? = nil) {
         homeworkCount = homework
         entries = readings.map(ReadingHistoryEntry.init(snapshot:))
         var weak: [String: Int] = [:]
         var unclear: [String: Int] = [:]
         var trend: [ReadingPoint] = []
+        var count = 0
         for reading in readings {
             let scored = !reading.isInsufficient && reading.gradeTitle != nil
+            if scored, let point = ReadingPoint(id: reading.id, date: reading.date,
+                correct: reading.words.filter { $0.status == .correct }.count,
+                total: reading.referenceWordCount) {
+                trend.append(point)
+            }
+            guard wordDates?.contains(reading.date) ?? true else { continue }
+            count += 1
             for word in reading.words {
                 let key = word.referenceWord.lowercased()
                 switch word.status {
@@ -140,12 +162,8 @@ struct SavedLearningSummary {
                 case .correct: break
                 }
             }
-            if scored, let point = ReadingPoint(id: reading.id, date: reading.date,
-                correct: reading.words.filter { $0.status == .correct }.count,
-                total: reading.referenceWordCount) {
-                trend.append(point)
-            }
         }
+        periodCount = count
         func ranked(_ counts: [String: Int]) -> [WeakWordStat] {
             counts.map { WeakWordStat(word: $0.key, count: $0.value) }
                 .sorted { $0.count == $1.count ? $0.word < $1.word : $0.count > $1.count }
@@ -155,11 +173,13 @@ struct SavedLearningSummary {
         points = trend.sorted { $0.date < $1.date }
     }
 
-    init(records: [MistakeRecord]) {
+    init(records: [MistakeRecord], wordDates: Range<Date>? = nil) {
         homeworkCount = records.filter { $0.kind == .homework }.count
         entries = records.filter { $0.kind == .speaking }.map(ReadingHistoryEntry.init(record:))
-        weakWords = MistakeReportBuilder.weakWords(from: records)
-        observations = MistakeReportBuilder.observations(from: records)
+        let recent = records.filter { $0.kind == .speaking && (wordDates?.contains($0.createdAt) ?? true) }
+        periodCount = recent.count
+        weakWords = MistakeReportBuilder.weakWords(from: recent.filter(\.isScored))
+        observations = MistakeReportBuilder.observations(from: recent)
         points = records.filter { $0.kind == .speaking && $0.isScored }
             .sorted { $0.createdAt < $1.createdAt }
             .compactMap { ReadingPoint(id: $0.id, date: $0.createdAt, correct: $0.confirmedCorrectCount,
@@ -174,5 +194,24 @@ struct SavedLearningSummary {
             return "有些词没听清，可以找个安静的地方再读一次。"
         }
         return nil
+    }
+}
+
+struct DailyReading: Identifiable {
+    let date: Date
+    var id: Date { date }
+    let correct: Int
+    let total: Int
+    var correctShare: Double { Double(correct) / Double(total) }
+
+    static func group(_ points: [SavedLearningSummary.ReadingPoint], within dates: Range<Date>? = nil,
+                      calendar: Calendar = .current) -> [Self] {
+        let included = dates.map { range in points.filter { range.contains($0.date) } } ?? points
+        return Dictionary(grouping: included) { calendar.startOfDay(for: $0.date) }
+            .map { day, readings in
+                Self(date: day, correct: readings.reduce(0) { $0 + $1.correct },
+                     total: readings.reduce(0) { $0 + $1.total })
+            }
+            .sorted { $0.date < $1.date }
     }
 }

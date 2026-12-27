@@ -21,7 +21,7 @@ final class SpeakingAssessmentViewModel {
 
     private let builtInSamples: [SpeakingSample]
     private(set) var samples: [SpeakingSample]
-    private(set) var selectedSample: SpeakingSample
+    private(set) var selectedSample: SpeakingSample?
     var phase: Phase = .ready
     var recordingDuration: TimeInterval = 0
     var transcript: String = ""
@@ -60,7 +60,7 @@ final class SpeakingAssessmentViewModel {
     private(set) var readingDates: [String: Date] = [:]
 
     init(
-        samples: [SpeakingSample] = SpeakingSamples.all,
+        samples: [SpeakingSample] = [],
         audioRecorder: AudioRecording? = nil,
         speechRecognizer: SpeechRecognizing? = nil,
         demonstrationPlayer: DemonstrationPlaying? = nil,
@@ -68,7 +68,7 @@ final class SpeakingAssessmentViewModel {
         maxRecordingDuration: TimeInterval = 60,
         timerInterval: TimeInterval = 0.1,
         advisorProvider: @escaping () throws -> SpeakingAdvising = {
-            let configuration = try LLMConfiguration.loadFromBundle()
+            let configuration = try ModelSettings.shared.chatConfiguration()
             return OpenAICompatibleSpeakingAdvisor(configuration: configuration)
         },
         qualityAnalyzer: @escaping @Sendable (URL) -> AudioQualityResult = {
@@ -78,10 +78,9 @@ final class SpeakingAssessmentViewModel {
         customStore: CustomSampleStoring? = nil,
         history: LearningHistory? = nil
     ) {
-        let resolvedSamples = samples.isEmpty ? SpeakingSamples.all : samples
-        self.builtInSamples = resolvedSamples
-        self.samples = resolvedSamples
-        self.selectedSample = resolvedSamples[0]
+        self.builtInSamples = samples
+        self.samples = samples
+        self.selectedSample = samples.first
         self.customStore = customStore
         self.history = history
         var dates = history?.latestReadingDates ?? [:]
@@ -134,11 +133,11 @@ final class SpeakingAssessmentViewModel {
     private(set) var practicePlan: PracticePlan?
 
     var canStartPractice: Bool {
-        assessment != nil && !selectedSample.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        assessment != nil && selectedSample?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     func startPractice() {
-        guard let assessment,
+        guard let assessment, let selectedSample,
               let plan = PracticePlanBuilder.makePlan(sentence: selectedSample.text, result: assessment) else { return }
         demonstrationPlayer.stop()
         playbackID = nil
@@ -177,7 +176,7 @@ final class SpeakingAssessmentViewModel {
     /// 删除自定义目标句；若删除的是当前选中句，回退到统一目标句列表第一项并清理本页状态
     func deleteCustomSample(id: UUID) {
         guard let customStore else { return }
-        let wasSelected = selectedSample.customID == id
+        let wasSelected = selectedSample?.customID == id
         do {
             try customStore.delete(id: id)
         } catch {
@@ -195,6 +194,7 @@ final class SpeakingAssessmentViewModel {
     }
 
     func toggleDemonstration() {
+        guard let selectedSample else { return }
         if demonstrationPlayer.isPlaying {
             demonstrationPlayer.stop()
             return
@@ -206,6 +206,12 @@ final class SpeakingAssessmentViewModel {
             audioURL: selectedSample.demoAudioURL(),
             fallbackText: selectedSample.text
         )
+    }
+
+    func stopForWordPlayback() {
+        playbackID = nil
+        userAudioPlayer.stop()
+        demonstrationPlayer.stop()
     }
 
     func toggleUserAudioPlayback() {
@@ -263,6 +269,7 @@ final class SpeakingAssessmentViewModel {
     }
 
     func importAudioFile(from url: URL) async {
+        guard selectedSample != nil else { return }
         guard !isStartingRecording, phase != .recording, phase != .processing else { return }
         demonstrationPlayer.stop()
         cancelTasks()
@@ -345,6 +352,7 @@ final class SpeakingAssessmentViewModel {
 
     /// 把当前评测结果加入错题本；成功后再点击不会重复保存
     func saveToMistakeBook() {
+        guard let selectedSample else { return }
         guard let assessment, !isSavedToMistakeBook, let mistakeBook else { return }
         do {
             try mistakeBook.saveSpeakingResult(assessment, sample: selectedSample)
@@ -381,6 +389,7 @@ final class SpeakingAssessmentViewModel {
     // MARK: - Private
 
     private func beginRecording(isRetryAttempt: Bool) async {
+        guard selectedSample != nil else { return }
         guard !isStartingRecording, phase == .ready || phase == .result || phase == .preview else { return }
         demonstrationPlayer.stop()
         cancelTasks()
@@ -465,6 +474,7 @@ final class SpeakingAssessmentViewModel {
     }
 
     private func recognizeAndScore(_ output: RecordingOutput) async {
+        guard let selectedSample else { return }
         if importedReading {
             let authorized = await speechRecognizer.requestAuthorization()
             guard !Task.isCancelled, phase == .processing else { return }
@@ -588,7 +598,7 @@ final class SpeakingAssessmentViewModel {
     }
 
     private func useLocalAdvice(for result: SpeakingAssessmentResult) {
-        advice = LocalAdviceBuilder.build(from: result)
+        advice = LocalAdviceBuilder.build(from: result, includeWordList: false)
         adviceState = .fallback
     }
 
@@ -625,9 +635,7 @@ final class SpeakingAssessmentViewModel {
     private func reloadSamples() {
         guard let customStore else {
             samples = builtInSamples
-            if !samples.contains(selectedSample), let first = samples.first {
-                selectedSample = first
-            }
+            selectedSample = samples.first
             return
         }
         let customSamples = customStore.availableRecords().map { record in
@@ -641,9 +649,7 @@ final class SpeakingAssessmentViewModel {
             )
         }
         samples = customSamples + builtInSamples
-        if !samples.contains(selectedSample), let first = samples.first {
-            selectedSample = first
-        }
+        selectedSample = samples.first { $0.id == selectedSample?.id } ?? samples.first
     }
 
     func retryHistory() {
@@ -653,6 +659,7 @@ final class SpeakingAssessmentViewModel {
 
     /// 同一轮的重试和改判沿用原标识，收藏独立于历史。
     private func recordEvaluationHistory(for result: SpeakingAssessmentResult) {
+        guard let selectedSample else { return }
         var snapshot = EvaluationSnapshot(id: activeEvaluationSnapshotID ?? UUID(),
                                           date: evaluationDate ?? Date(), result: result)
         snapshot.sampleKey = selectedSample.id

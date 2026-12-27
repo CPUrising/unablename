@@ -8,7 +8,7 @@ enum AudioTranscriptionError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notConfigured:
-            "尚未配置大模型语音识别，请在 Config/Secrets.xcconfig 中填写 LLM_AUDIO_MODEL 后重试。"
+            "请在首页右上角的「模型设置」中配置音频转写服务。"
         case .invalidAudioFile:
             "无法读取要识别的音频文件，请重新选择。"
         case .emptyResult:
@@ -100,7 +100,7 @@ struct OpenAICompatibleAudioTranscriber: AudioTranscribing {
 
     /// 沿用大模型客户端的模拟器直连配置，避免本机系统代理导致网关拒绝请求
     static func makeDefaultSession() -> URLSession {
-        URLSession(configuration: OpenAICompatibleLLMClient.makeDefaultConfiguration())
+        OpenAICompatibleLLMClient.makeDefaultSession()
     }
 
     func transcribe(audioURL: URL) async throws -> String {

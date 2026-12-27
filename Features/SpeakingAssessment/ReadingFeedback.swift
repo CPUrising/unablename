@@ -22,6 +22,10 @@ struct ReadingFeedback {
 extension ReadingFeedback {
     /// 逐位置核对，避免重复词或不同分词方式造成错标。
     static func ranges(in text: String, words: [WordAssessment]) -> [Range<String.Index>]? {
+        ranges(in: text, references: words.map(\.referenceWord))
+    }
+
+    static func ranges(in text: String, references: [String]) -> [Range<String.Index>]? {
         var spans: [Range<String.Index>] = []
         var start: String.Index?
         var end = text.startIndex
@@ -36,9 +40,9 @@ extension ReadingFeedback {
             }
         }
         if let start { spans.append(start..<end) }
-        guard spans.count == words.count else { return nil }
-        for (span, word) in zip(spans, words) {
-            guard WordAligner.normalizeWords(String(text[span])) == [word.referenceWord] else { return nil }
+        guard spans.count == references.count else { return nil }
+        for (span, word) in zip(spans, references) {
+            guard WordAligner.normalizeWords(String(text[span])) == [word.lowercased()] else { return nil }
         }
         return spans
     }

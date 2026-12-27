@@ -104,3 +104,41 @@ extension LearningFolderStore {
         }
     }
 }
+
+struct SplitFolder {
+    var parent: UUID?
+    var name: String
+
+    init(parent: UUID?, file: String) {
+        self.parent = parent
+        name = (file as NSString).deletingPathExtension
+    }
+
+    var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func existing(in tree: FolderTree) -> LearningFolder? {
+        tree.folders.values.first {
+            $0.parent == parent && $0.name.caseInsensitiveCompare(title) == .orderedSame
+        }
+    }
+
+    func contents(_ samples: [SpeakingSample], in tree: FolderTree) -> [SpeakingSample] {
+        guard let folder = existing(in: tree) else { return [] }
+        return samples.filter { tree.assignments[.reading($0.id)] == folder.id }
+    }
+
+    @MainActor
+    func place(_ records: [CustomSpeakingSampleRecord], in store: LearningFolderStore) throws -> UUID {
+        guard !records.isEmpty else { throw FolderIssue.staleSelection }
+        var target: UUID?
+        try store.update { tree in
+            let id = try existing(in: tree)?.id ?? tree.create(title, in: parent)
+            for item in records {
+                try tree.assign(.reading(SpeakingSample.customKey(item.id)), to: id)
+            }
+            target = id
+        }
+        guard let target else { throw FolderIssue.save }
+        return target
+    }
+}

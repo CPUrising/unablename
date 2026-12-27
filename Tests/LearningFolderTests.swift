@@ -131,6 +131,8 @@ extension LearningFolderTests {
     @Test func sharedPathsFollowRenameWithoutChangingMaterial() throws {
         let folders = LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true))
         let db = try HomeworkLibraryTests().memory()
+        db.mainContext.insert(HomeworkEntry(question: "Go home.", sampleID: "legacy-sample"))
+        try db.mainContext.save()
         let library = HomeworkLibrary(folders: folders, provider: { db })
         let entry = try #require(library.entries.first)
         let before = entry.submitted

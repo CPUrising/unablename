@@ -5,7 +5,7 @@ struct SentenceSplitView: View {
     let draft: CustomSampleImportViewModel.ConfirmationDraft
     let store: CustomSampleStore
     let samples: [SpeakingSample]
-    @Binding var destination: UUID?
+    @State private var folder: SplitFolder
     let finish: (CustomSpeakingSampleRecord, UUID?) -> Void
     @Environment(LearningFolderStore.self) private var folders
     @State private var split = SentenceSplit(duration: 0, clips: [])
@@ -24,6 +24,15 @@ struct SentenceSplitView: View {
     @State private var undo: (before: SentenceSplit, applied: [SentenceClip], index: Int)?
     @State private var confirming = false
 
+    init(draft: CustomSampleImportViewModel.ConfirmationDraft, store: CustomSampleStore,
+         samples: [SpeakingSample], parent: UUID?, finish: @escaping (CustomSpeakingSampleRecord, UUID?) -> Void) {
+        self.draft = draft
+        self.store = store
+        self.samples = samples
+        self.finish = finish
+        _folder = State(initialValue: SplitFolder(parent: parent, file: draft.sourceFileName))
+    }
+
     var body: some View {
         Form {
             if split.clips.isEmpty {
@@ -31,7 +40,7 @@ struct SentenceSplitView: View {
             } else if !pending.isEmpty {
                 Section("已保存 \(pending.count) 句，归类未完成") {
                     folderPicker
-                    Button("重试归类") { place(pending) }
+                    Button("重试归类") { place(pending) }.disabled(!canPlace)
                     Button("保留在未归类") { finish(pending[0], nil) }
                 }
             } else if saving != nil {
@@ -172,7 +181,7 @@ struct SentenceSplitView: View {
         proposing = Task { @MainActor in
             defer { if !Task.isCancelled { proposing = nil } }
             do {
-                let client = OpenAICompatibleLLMClient(configuration: try LLMConfiguration.loadFromBundle())
+                let client = OpenAICompatibleLLMClient(configuration: try ModelSettings.shared.chatConfiguration())
                 let cuts = try await SemanticCuts(original.clips[i].text, mode: mode).request(client)
                 guard !Task.isCancelled else { return }
                 guard !cuts.isEmpty else {
@@ -246,15 +255,32 @@ struct SentenceSplitView: View {
 }
 
 private extension SentenceSplitView {
+    var canPlace: Bool {
+        folders.available && !folder.title.isEmpty &&
+            (folder.parent.map { folders.tree.folders[$0] != nil } ?? true)
+    }
+
     @ViewBuilder var folderPicker: some View {
         if folders.available {
             let options = folders.tree.folders.values.map { folder in
                 (id: folder.id, name: folders.tree.path(to: folder.id).map(\.name).joined(separator: " / "))
             }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            Picker("保存到", selection: $destination) {
-                Text("未归类").tag(nil as UUID?)
+            Picker("父文件夹", selection: $folder.parent) {
+                Text("顶层").tag(nil as UUID?)
                 ForEach(options, id: \.id) { option in Text(option.name).tag(Optional(option.id)) }
             }
+            TextField("音频文件夹名称", text: $folder.name)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !canPlace {
+                Text(folder.title.isEmpty ? "请输入文件夹名称。" : "父文件夹已失效，请重新选择。")
+            } else if let existing = folder.existing(in: folders.tree) {
+                Text("将存入已有文件夹「\(existing.name)」。修改名称可新建文件夹。").font(.footnote)
+            } else {
+                Text("将新建文件夹「\(folder.title)」。").font(.footnote)
+            }
+        } else {
+            Text("文件夹暂不可用，保存后可选择保留在未归类。").font(.footnote)
         }
     }
 
@@ -265,11 +291,11 @@ private extension SentenceSplitView {
             if let issue = split.issue { Text(issue).font(.footnote).foregroundStyle(CoachTheme.attention) }
             Button("保存选中的 \(count) 句") {
                 stop()
-                duplicates = split.duplicates(in: samples, file: draft.sourceFileName)
+                duplicates = split.duplicates(in: folder.contents(samples, in: folders.tree), file: draft.sourceFileName)
                 if duplicates.isEmpty { save() } else { confirming = true }
             }
-            .disabled(split.issue != nil)
-            .confirmationDialog("有 \(duplicates.count) 句可能已在素材库中", isPresented: $confirming,
+            .disabled(split.issue != nil || (folders.available && !canPlace))
+            .confirmationDialog("有 \(duplicates.count) 句可能已在目标文件夹中", isPresented: $confirming,
                                 titleVisibility: .visible) {
                 if count > duplicates.count {
                     Button("跳过重复，保存其余 \(count - duplicates.count) 句") {
@@ -307,12 +333,11 @@ private extension SentenceSplitView {
     func place(_ records: [CustomSpeakingSampleRecord]) {
         guard let first = records.first else { return }
         do {
-            try folders.placeBatch(records, in: destination)
-            finish(first, destination)
+            let target = try folder.place(records, in: folders)
+            finish(first, target)
         } catch {
             pending = records
-            destination = nil
-            message = "音频已保存，请重新选择文件夹。重试不会重复添加。"
+            message = "音频已保存。\(error.localizedDescription) 重试不会重复添加。"
         }
     }
 }
@@ -341,7 +366,7 @@ private struct SplitModeConfirmation: View {
                 Section {
                     Text(text)
                 } header: { Text("将发送的文字") } footer: {
-                    Text("只向 DeepSeek 发送以上文字和词序号，不发送音频。请先删去姓名等个人信息。分句会保留这段原声的起止时间。")
+                    Text("只向配置的对话服务 发送以上文字和词序号，不发送音频。请先删去姓名等个人信息。分句会保留这段原声的起止时间。")
                 }
                 Button("发送文字") { send(mode) }
             }

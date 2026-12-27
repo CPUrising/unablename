@@ -148,7 +148,56 @@ extension MistakeReportBuilderTests {
         ])
         #expect(summary.points.map(\.correctShare).sorted() == [0.75, 0.75, 1.0])
         #expect(summary.speakingCount == 5)
+        #expect(DailyReading.group(summary.points).reduce(0) { $0 + $1.total } == 16)
         #expect(summary.weakWords.isEmpty)
         #expect(SavedLearningSummary.ReadingPoint(id: UUID(), date: .now, correct: 5, total: 4) == nil)
+    }
+}
+
+extension MistakeReportBuilderTests {
+    @Test("本地日期汇总按词数加权，跨年不补空白日期")
+    func dailyReadings() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 28800))
+        let start = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 31)))
+        func point(_ hour: Int, _ correct: Int, _ total: Int) throws -> SavedLearningSummary.ReadingPoint {
+            try #require(SavedLearningSummary.ReadingPoint(id: UUID(),
+                date: start.addingTimeInterval(Double(hour * 3600)), correct: correct, total: total))
+        }
+        let days = try DailyReading.group([point(48, 2, 2), point(23, 1, 1), point(0, 1, 7)], calendar: calendar)
+        #expect(days.map(\.date) == [start, start.addingTimeInterval(172800)])
+        #expect(days.map(\.correctShare) == [0.25, 1])
+        #expect(DailyReading.group([]).isEmpty)
+    }
+}
+
+extension MistakeReportBuilderTests {
+    @Test func recentWordPeriods() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 28800))
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 1, day: 2, hour: 15)))
+        let today = calendar.startOfDay(for: now)
+        let readings = [0, 2, 3, 6, 7, 29, 30].map { ago in
+            EvaluationSnapshot(date: today.addingTimeInterval(-Double(ago) * 86400),
+                gradeTitle: ago == 0 ? nil : "不错", isInsufficient: ago == 0,
+                confirmedWordCount: 1, referenceWordCount: 2, unclearWordCount: 1,
+                isHumanAdjusted: false, words: [.init(referenceWord: "go", status: .missing),
+                                               .init(referenceWord: "hi", status: .unclear)])
+        }
+        for (period, expected) in [(WeakWordPeriod.three, 2), (.week, 4), (.month, 6)] {
+            let range = period.dates(through: now, calendar: calendar)
+            let report = SavedLearningSummary(homework: 5, readings: readings, wordDates: range)
+            #expect(!range.contains(today.addingTimeInterval(86400)))
+            let days = DailyReading.group(report.points, within: range, calendar: calendar)
+            #expect(days.count == expected - 1)
+            #expect(days.allSatisfy { range.contains($0.date) })
+            #expect(report.periodCount == expected)
+            #expect(report.weakWords.first?.count == expected - 1)
+            #expect(report.observations.first?.count == expected)
+            #expect(report.points.count == 6 && report.speakingCount == 7 && report.homeworkCount == 5)
+        }
+        let empty = SavedLearningSummary(homework: 0, readings: readings, wordDates: now..<now)
+        #expect(DailyReading.group(empty.points, within: now..<now).isEmpty)
+        #expect(empty.periodCount == 0 && empty.suggestion == nil)
     }
 }

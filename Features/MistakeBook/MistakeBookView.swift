@@ -8,8 +8,6 @@ struct MistakeBookView: View {
     @Environment(LearningFolderStore.self) private var folders
     @Environment(MistakeBookStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var demo: MistakeBookStore?
-    @State private var presentingDemo = false
     var history: LearningHistory? = nil
     var infoMessage: String? = nil
     @State private var errorMessage: String?
@@ -18,6 +16,9 @@ struct MistakeBookView: View {
     @ScaledMetric(relativeTo: .caption) private var trendHeight: CGFloat = 160
     @State private var sourceScope = MistakeScope.all
     @State private var choosingSource = false
+    @State private var period = WeakWordPeriod.week
+    @State private var reportDate = Date()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingReport = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -70,16 +71,10 @@ struct MistakeBookView: View {
             .onChange(of: folders.tree.folders) { _, items in
                 if case .folder(let id) = sourceScope, items[id] == nil { sourceScope = .all }
             }
-            .sheet(isPresented: $presentingDemo) {
-                if let demo {
-                    MistakeBookView(infoMessage: demoMessage).environment(demo)
-                }
-            }
             .navigationBarTitleDisplayMode(.inline)
         }
     }
 
-    @State private var demoMessage: String?
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -89,8 +84,6 @@ struct MistakeBookView: View {
             } else {
                 Text("在跟读结果或讲题页面点「加入错题本」，就能在这里复习。")
                     .foregroundStyle(CoachTheme.muted)
-                CoachButton(title: "载入示例数据", emphasis: .secondary) { loadSamples() }
-                Text("演示记录单独展示，不影响你的报告。").font(.footnote)
             }
         }
         .padding(16)
@@ -153,7 +146,8 @@ struct MistakeBookView: View {
     }
 
     private var reportSection: some View {
-        let report = history?.report ?? SavedLearningSummary(records: store.records)
+        let dates = period.dates(through: reportDate)
+        let report = history?.report(wordDates: dates) ?? SavedLearningSummary(records: store.records, wordDates: dates)
         return Group {
             CoachCard {
                 if let warning = history?.warning ?? history?.samples.storageWarning {
@@ -172,20 +166,35 @@ struct MistakeBookView: View {
                     Text("还没有完成跟读评测。")
                 }
             }
-            if let suggestion = report.suggestion {
-                CoachCard {
-                    Label("陪练建议", systemImage: "bubble.left.and.bubble.right")
-                        .font(.headline).foregroundStyle(CoachTheme.accent)
-                    Text(suggestion)
-                }
-            }
             if report.speakingCount > 0 {
                 CoachCard {
-                    weakWordsBlock(report.weakWords)
-                    observationsBlock(report.observations)
+                    Text("统计时段").font(.headline)
+                    Picker("统计时段", selection: $period) {
+                        ForEach(WeakWordPeriod.allCases, id: \.self) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("\(dates.lowerBound.formatted(.dateTime.month(.defaultDigits).day())) – \(reportDate.formatted(.dateTime.month(.defaultDigits).day())) · 跟读 \(report.periodCount) 次")
+                        .font(.footnote).foregroundStyle(CoachTheme.muted)
                 }
                 CoachCard {
-                    trendBlock(report.points)
+                    Text("薄弱词分布").font(.headline)
+                    if report.periodCount == 0 {
+                        Text("该时段暂无跟读记录。").foregroundStyle(CoachTheme.muted)
+                    } else {
+                        weakWordsBlock(report.weakWords)
+                        observationsBlock(report.observations)
+                    }
+                    if let suggestion = report.suggestion {
+                        Divider()
+                        Label("陪练建议", systemImage: "bubble.left.and.bubble.right")
+                            .font(.headline).foregroundStyle(CoachTheme.accent)
+                        Text(suggestion)
+                    }
+                }
+                CoachCard {
+                    trendBlock(DailyReading.group(report.points, within: dates))
                     Divider()
                     NavigationLink {
                         ReadingHistoryView(entries: report.entries)
@@ -204,12 +213,17 @@ struct MistakeBookView: View {
                 }
             }
         }
+        .onAppear { reportDate = .now }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { reportDate = .now }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            reportDate = .now
+        }
     }
 
     private func weakWordsBlock(_ weakWords: [WeakWordStat]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("薄弱词分布")
-                .font(.subheadline)
             if weakWords.isEmpty {
                 Text("暂无薄弱词")
                     .font(.footnote)
@@ -254,37 +268,22 @@ struct MistakeBookView: View {
         }
     }
 
-    @ViewBuilder
-    private func trendBlock(_ points: [SavedLearningSummary.ReadingPoint]) -> some View {
+    private func trendBlock(_ days: [DailyReading]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("读对词数占比")
-                .font(.subheadline)
-            if points.count >= 2 {
-                Chart(points) { point in
-                    LineMark(
-                        x: .value("日期", point.date),
-                        y: .value("读对占比", point.correctShare)
-                    )
-                    PointMark(
-                        x: .value("日期", point.date),
-                        y: .value("读对占比", point.correctShare)
-                    )
+            Text("每日读对词数占比").font(.subheadline)
+            if let first = days.first, let last = days.last {
+                if days.count == 1 {
+                    Text("\(first.date.formatted(date: .abbreviated, time: .omitted)) · \(first.correctShare.formatted(.percent.precision(.fractionLength(0))))（\(first.correct)/\(first.total) 词）")
+                        .font(.headline)
+                } else {
+                    DailyReadingChart(days: days, first: first.date, last: last.date)
+                        .frame(height: trendHeight)
                 }
-                .chartYScale(domain: 0.0...1.0)
-                .chartYAxis {
-                    AxisMarks(values: [0.0, 0.25, 0.5, 0.75, 1.0]) {
-                        AxisGridLine()
-                        AxisValueLabel(format: FloatingPointFormatStyle<Double>.Percent.percent)
-                    }
-                }
-                .frame(height: trendHeight)
-                Text("读对词数 ÷ 原句总词数。没听清的词包含在总词数中，不算读错。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text("当天读对词数之和 ÷ 当天原句总词数之和。没听清的词计入总词数，不算读错。")
+                    .font(.footnote).foregroundStyle(.secondary)
             } else {
-                Text("完成两次有评分的跟读后，就能看到变化。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text("所选时段内没有已评分的跟读记录。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -375,18 +374,6 @@ struct MistakeBookView: View {
         }
     }
 
-    private func loadSamples() {
-        do {
-            let preview = demo ?? MistakeBookStore.demo()
-            let loaded = try preview.loadSamplesIfNeeded()
-            demo = preview
-            demoMessage = loaded ? "已载入示例数据" : "示例数据已存在"
-            presentingDemo = true
-            errorMessage = nil
-        } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "示例数据加载失败，请稍后重试。"
-        }
-    }
 
     private func perform(_ action: () throws -> Void) {
         do {
@@ -404,5 +391,58 @@ struct MistakeBookView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct DailyReadingChart: View {
+    let days: [DailyReading]
+    let first: Date
+    let last: Date
+    @ScaledMetric(relativeTo: .caption) private var shortWidth: CGFloat = 52
+
+    var body: some View {
+        let acrossYears = !Calendar.current.isDate(first, equalTo: last, toGranularity: .year)
+        let width = acrossYears ? shortWidth * 1.8 : shortWidth
+        GeometryReader { proxy in
+            let ticks = dates(limit: max(2, Int((proxy.size.width - 48) / width)))
+            Chart(days) { day in
+                LineMark(x: .value("日期", day.date), y: .value("读对占比", day.correctShare))
+                PointMark(x: .value("日期", day.date), y: .value("读对占比", day.correctShare))
+            }
+            .chartXScale(range: .plotDimension(startPadding: width / 2, endPadding: width / 2))
+            .chartXAxis {
+                AxisMarks(values: ticks) { value in
+                    AxisGridLine()
+                    AxisValueLabel(anchor: .top) {
+                        if let date = value.as(Date.self) {
+                            Text(date, format: acrossYears
+                                 ? .dateTime.year().month(.defaultDigits).day().locale(Locale(identifier: "zh_CN"))
+                                 : .dateTime.month(.defaultDigits).day().locale(Locale(identifier: "zh_CN")))
+                                .font(.caption).fixedSize()
+                        }
+                    }
+                }
+            }
+            .chartYScale(domain: 0.0...1.0)
+            .chartYAxis {
+                AxisMarks(values: [0.0, 0.25, 0.5, 0.75, 1.0]) {
+                    AxisGridLine()
+                    AxisValueLabel(format: FloatingPointFormatStyle<Double>.Percent.percent)
+                }
+            }
+        }
+    }
+
+    // 保留首尾日期，按实际时间间隔筛选中间标签，不删减数据点。
+    private func dates(limit: Int) -> [Date] {
+        let gap = last.timeIntervalSince(first) / Double(limit - 1)
+        var result = [first]
+        var previous = first
+        for day in days.dropFirst().dropLast() where day.date.timeIntervalSince(previous) >= gap
+            && last.timeIntervalSince(day.date) >= gap {
+            result.append(day.date)
+            previous = day.date
+        }
+        return result + [last]
     }
 }

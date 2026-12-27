@@ -9,11 +9,13 @@ struct HomeworkLibraryTests {
         try HomeworkLibrary.container(configuration: ModelConfiguration(isStoredInMemoryOnly: true))
     }
 
-    @Test func seedOnceAndKeepEmpty() throws {
+    @Test func emptyStartAndNoReseeding() throws {
         let db = try memory()
         let library = HomeworkLibrary(provider: { db })
-        #expect(library.entries.map(\.question) == HomeworkSamples.all.map(\.title))
-        #expect(HomeworkLibrary(provider: { db }).entries.count == 3)
+        #expect(library.entries.isEmpty)
+        let id = try #require(library.submit("User question"))
+        #expect(HomeworkLibrary(provider: { db }).entries.first?.id == id)
+        #expect(HomeworkLibrary(provider: { db }).entries.count == 1)
         for id in library.entries.map(\.id) { library.delete(id: id) }
         let reopened = HomeworkLibrary(provider: { db })
         #expect(reopened.entries.isEmpty && reopened.warning == nil)
@@ -25,19 +27,19 @@ extension HomeworkLibraryTests {
     @Test func deduplicateAndMerge() throws {
         let db = try memory()
         let library = HomeworkLibrary(provider: { db })
-        let initial = try #require(library.entries.first?.id)
+        let initial = try #require(library.submit("Initial question"))
         #expect(library.submit("  ") == nil)
         let first = try #require(library.submit(" Go home. ", editing: initial))
         #expect(first == initial)
         let second = try #require(library.submit("Go  home."))
         library.submit("Go home!")
         library.submit("go home.")
-        #expect(library.entries.count == 6)
+        #expect(library.entries.count == 4)
         #expect(library.submit("Go home.\n") == first)
         #expect(library.entries.first?.id == first)
         #expect(library.submit("Go home.", editing: second) == first)
         let reopened = HomeworkLibrary(provider: { db })
-        #expect(reopened.entries.count == 5)
+        #expect(reopened.entries.count == 3)
         #expect(reopened.entries.first?.id == first)
         #expect(reopened.entries.first?.sampleID == nil)
         #expect(!reopened.entries.contains { $0.id == second })
@@ -57,7 +59,7 @@ extension HomeworkLibraryTests {
         #expect(library.submit("A", editing: b) == nil)
         #expect(library.entries.first { $0.id == a }?.question == "A")
         #expect(library.entries.first { $0.id == b }?.question == "B")
-        #expect(HomeworkLibrary(provider: { db }).entries.count == 5)
+        #expect(HomeworkLibrary(provider: { db }).entries.count == 2)
     }
 }
 
@@ -80,11 +82,11 @@ extension HomeworkLibraryTests {
             let library = openLibrary()
             vm.questionText = " "
             vm.startExplanation(in: library)
-            #expect(library.entries.count == 3)
+            #expect(library.entries.isEmpty)
             vm.questionText = "  Where is the library?  "
             vm.startExplanation(in: library)
             #expect(vm.errorMessage != nil && vm.saveWarning == nil)
-            #expect(library.entries.count == 4)
+            #expect(library.entries.count == 1)
         }
         let reopened = openLibrary()
         let first = try #require(reopened.entries.first)
@@ -124,7 +126,7 @@ extension HomeworkLibraryTests {
         library.reclassify(id: a, as: nil)
         #expect(library.entries.first?.kind == .fill && library.entries.first?.manualKind == nil)
         library.delete(id: a)
-        #expect(HomeworkLibrary(provider: { db }).entries.count == 3)
+        #expect(HomeworkLibrary(provider: { db }).entries.isEmpty)
     }
 }
 

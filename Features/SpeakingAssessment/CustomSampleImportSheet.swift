@@ -86,7 +86,7 @@ struct CustomSampleImportSheet: View {
             summaryRow(draft)
             if let batchStore {
                 NavigationLink {
-                    SentenceSplitView(draft: draft, store: batchStore, samples: samples, destination: $destination) { first, folder in
+                    SentenceSplitView(draft: draft, store: batchStore, samples: samples, parent: destination) { first, folder in
                         onBatch(first, folder)
                         dismiss()
                     }
@@ -146,7 +146,7 @@ struct CustomSampleImportSheet: View {
                 let paths = folders.tree.folders.values.map { folder in
                     (id: folder.id, title: folders.tree.path(to: folder.id).map(\.name).joined(separator: " / "))
                 }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-                Picker("保存到", selection: $destination) {
+                Picker("整段保存到", selection: $destination) {
                     Text("未归类").tag(nil as UUID?)
                     ForEach(paths, id: \.id) { item in
                         Text(item.title).tag(Optional(item.id))

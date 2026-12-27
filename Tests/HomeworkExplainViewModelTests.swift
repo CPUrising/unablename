@@ -520,6 +520,7 @@ extension HomeworkExplainViewModelTests {
             try HomeworkLibrary.container(configuration: .init(isStoredInMemoryOnly: true))
         })
         let vm = makeViewModel(recognition: .success("Fill in the blank.")) { throw LLMError.missingConfiguration }
+        _ = try #require(library.submit("She ___ there."))
         let entry = try #require(library.entries.first)
         vm.open(entry)
         await waitUntil { vm.phase == .editing }
@@ -542,7 +543,7 @@ extension HomeworkExplainViewModelTests {
         vm.chooseKind(.reading)
         vm.startExplanation(in: library)
         #expect(library.entries.first?.manualKind == .reading)
-        #expect(library.entries.count == 4)
+        #expect(library.entries.count == 2)
     }
 }
 

@@ -138,7 +138,7 @@ final class HomeworkExplainViewModel {
     init(
         textRecognizer: TextRecognizing = VisionTextRecognizer(),
         llmProvider: @escaping () throws -> LLMStreaming = {
-            let configuration = try LLMConfiguration.loadFromBundle()
+            let configuration = try ModelSettings.shared.chatConfiguration()
             return OpenAICompatibleLLMClient(configuration: configuration)
         },
         mistakeBook: (any MistakeBookSaving)? = nil,

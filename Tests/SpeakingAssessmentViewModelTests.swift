@@ -206,7 +206,7 @@ struct SpeakingAssessmentViewModelTests {
             continuation.yield("读得很棒")
             continuation.finish()
         }
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: demo,
@@ -239,7 +239,7 @@ struct SpeakingAssessmentViewModelTests {
         let record = try addCustomSample(to: store, text: "Hello there.")
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let vm = SpeakingAssessmentViewModel(
+        let vm = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -254,7 +254,7 @@ struct SpeakingAssessmentViewModelTests {
         let beforeResult = try #require(vm.assessment)
         let beforeAdvice = vm.advice
         let beforeAttempts = vm.attempts
-        let beforeSample = vm.selectedSample
+        let beforeSample = try #require(vm.selectedSample)
         let folders = LearningFolderStore(configuration: .init(isStoredInMemoryOnly: true))
         try folders.update { try $0.create("Unit") }
         let folder = try #require(folders.tree.folders.keys.first)
@@ -279,7 +279,7 @@ struct SpeakingAssessmentViewModelTests {
     func permissionDeniedShowsAlert() async {
         let recorder = MockAudioRecorder()
         recorder.permissionsGranted = false
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: MockDemoPlayer(),
@@ -302,7 +302,7 @@ struct SpeakingAssessmentViewModelTests {
         let recognizer = MockSpeechRecognizer(
             results: [.failure(SpeakingError.speechRecognitionFailed("识别服务异常"))]
         )
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
@@ -324,7 +324,7 @@ struct SpeakingAssessmentViewModelTests {
     func emptyTranscriptShowsError() async {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "   "),
             demonstrationPlayer: MockDemoPlayer(),
@@ -345,7 +345,7 @@ struct SpeakingAssessmentViewModelTests {
     func missingAIConfigurationFallsBackToLocalAdvice() async {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -370,7 +370,7 @@ struct SpeakingAssessmentViewModelTests {
         let failingStream = AsyncThrowingStream<String, Error> { continuation in
             continuation.finish(throwing: LLMError.network("连接失败"))
         }
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -391,7 +391,7 @@ struct SpeakingAssessmentViewModelTests {
     func retryRecordingClearsResult() async {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -419,7 +419,7 @@ struct SpeakingAssessmentViewModelTests {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
         let demo = MockDemoPlayer()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: demo,
@@ -431,7 +431,7 @@ struct SpeakingAssessmentViewModelTests {
         #expect(viewModel.isPlayingDemo)
         #expect(demo.playCallCount == 1)
         #expect(demo.lastAudioURL != nil)
-        #expect(demo.lastFallbackText == viewModel.selectedSample.text)
+        #expect(demo.lastFallbackText == viewModel.selectedSample?.text)
 
         viewModel.selectSample(viewModel.samples[1])
         #expect(viewModel.selectedSample == viewModel.samples[1])
@@ -450,7 +450,7 @@ struct SpeakingAssessmentViewModelTests {
     func autoStopsAtMaximumDuration() async {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput(duration: 0.2)
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -476,7 +476,7 @@ struct SpeakingAssessmentViewModelTests {
         let stream = AsyncThrowingStream<String, Error> { continuation in
             continuation.yield("部分建议")
         }
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -500,7 +500,7 @@ struct SpeakingAssessmentViewModelTests {
         let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
         let recorder = MockAudioRecorder()
         let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
@@ -533,7 +533,7 @@ struct SpeakingAssessmentViewModelTests {
 
         let recorder = MockAudioRecorder()
         let recognizer = MockSpeechRecognizer(text: "Hello")
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
@@ -557,7 +557,7 @@ struct SpeakingAssessmentViewModelTests {
         let recorder = MockAudioRecorder()
         let recognizer = MockSpeechRecognizer(text: "Hello")
         recognizer.authorizationGranted = false
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
@@ -581,7 +581,7 @@ struct SpeakingAssessmentViewModelTests {
 
     @Test("文件选择取消不显示错误，失败显示无效提示")
     func handlesFileImportFailure() {
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: MockDemoPlayer(),
@@ -601,7 +601,7 @@ struct SpeakingAssessmentViewModelTests {
         let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
         let recorder = MockAudioRecorder()
         let userPlayer = MockUserAudioPlayer()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -633,7 +633,7 @@ struct SpeakingAssessmentViewModelTests {
         let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
         let userPlayer = MockUserAudioPlayer()
         let demoPlayer = MockDemoPlayer()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: demoPlayer,
@@ -668,7 +668,7 @@ struct SpeakingAssessmentViewModelTests {
     @Test("离开页面取消任务时清理我的音频")
     func cancelAllCleansUserAudio() async throws {
         let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -692,7 +692,7 @@ struct SpeakingAssessmentViewModelTests {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
         let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
@@ -717,7 +717,7 @@ struct SpeakingAssessmentViewModelTests {
     func firstAttemptWithUnclearShowsRetryPrompt() async {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(
                 text: "Are you kuru school by bike",
@@ -757,7 +757,7 @@ struct SpeakingAssessmentViewModelTests {
             ),
             .success(SpeechTranscript(text: "I usually go to school by bike")),
         ])
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
@@ -769,7 +769,7 @@ struct SpeakingAssessmentViewModelTests {
         await confirmPreview(viewModel)
         await waitUntil { viewModel.phase == .result && viewModel.adviceState == .fallback }
 
-        #expect(recognizer.lastTargetSentence == viewModel.selectedSample.text)
+        #expect(recognizer.lastTargetSentence == viewModel.selectedSample?.text)
         #expect(viewModel.needsRetryPrompt)
         #expect(viewModel.assessment?.confirmedCorrectCount == 3)
 
@@ -798,7 +798,7 @@ struct SpeakingAssessmentViewModelTests {
             ),
             .success(SpeechTranscript(text: "I usually go to school by bike.")),
         ])
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(),
@@ -828,7 +828,7 @@ struct SpeakingAssessmentViewModelTests {
     @Test("重新录音重置尝试次数与重录提示")
     func retryRecordingResetsAttempts() async throws {
         let demoURL = try #require(SpeakingSamples.all.first?.demoAudioURL())
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(
                 text: "Are you kuru school by bike",
@@ -859,7 +859,7 @@ struct SpeakingAssessmentViewModelTests {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
         let advisor = CountingAdvisor()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(
                 text: "Are you kuru school by bike",
@@ -895,7 +895,7 @@ struct SpeakingAssessmentViewModelTests {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
         let saver = MockMistakeBookSaver()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -915,8 +915,8 @@ struct SpeakingAssessmentViewModelTests {
         viewModel.saveToMistakeBook()
         #expect(viewModel.isSavedToMistakeBook)
         #expect(saver.savedSpeakingResults.count == 1)
-        #expect(saver.savedSampleID == viewModel.selectedSample.id)
-        #expect(saver.savedSpeakingResults.first?.referenceText == viewModel.selectedSample.text)
+        #expect(saver.savedSampleID == viewModel.selectedSample?.id)
+        #expect(saver.savedSpeakingResults.first?.referenceText == viewModel.selectedSample?.text)
 
         viewModel.saveToMistakeBook()
         #expect(saver.savedSpeakingResults.count == 1)
@@ -932,7 +932,7 @@ struct SpeakingAssessmentViewModelTests {
         recorder.output = makeOutput()
         let saver = MockMistakeBookSaver()
         saver.error = MistakeBookError.saveFailed
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -971,12 +971,13 @@ struct SpeakingAssessmentViewModelTests {
             customStore: store
         )
 
+        #expect(viewModel.samples.isEmpty && viewModel.selectedSample == nil)
         let record = try addCustomSample(to: store, text: "New target.")
         viewModel.handleCustomSampleSaved(record)
 
         #expect(viewModel.samples.first?.customID == record.id)
-        #expect(viewModel.selectedSample.customID == record.id)
-        #expect(viewModel.selectedSample.text == "New target.")
+        #expect(viewModel.selectedSample?.customID == record.id)
+        #expect(viewModel.selectedSample?.text == "New target.")
     }
 
     @Test("统一目标句列表自定义在前、预置在后并带文件名与时长标签")
@@ -988,7 +989,7 @@ struct SpeakingAssessmentViewModelTests {
         recorder.output = makeOutput()
         let demo = MockDemoPlayer()
         let recognizer = MockSpeechRecognizer(text: "Hello there.")
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: recognizer,
             demonstrationPlayer: demo,
@@ -1003,9 +1004,9 @@ struct SpeakingAssessmentViewModelTests {
         #expect(viewModel.samples.first?.duration == 2.0)
         #expect(viewModel.samples.count == SpeakingSamples.all.count + 1)
         #expect(Array(viewModel.samples.dropFirst().prefix(3)).map(\.fileName) == ["demo-01.m4a", "demo-02.m4a", "demo-03.m4a"])
-        #expect(viewModel.selectedSample.customID == record.id)
-        #expect(viewModel.selectedSample.text == "Hello there.")
-        #expect(viewModel.selectedSample.demoAudioURL() == store.audioURL(for: record))
+        #expect(viewModel.selectedSample?.customID == record.id)
+        #expect(viewModel.selectedSample?.text == "Hello there.")
+        #expect(viewModel.selectedSample?.demoAudioURL() == store.audioURL(for: record))
 
         viewModel.toggleDemonstration()
         #expect(demo.lastAudioURL == store.audioURL(for: record))
@@ -1044,7 +1045,7 @@ struct SpeakingAssessmentViewModelTests {
         try encoder.encode([legacyRecord]).write(to: legacyURL)
 
         let reloadedStore = CustomSampleStore(rootDirectory: root)
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: MockAudioRecorder(),
             speechRecognizer: MockSpeechRecognizer(text: "Hello"),
             demonstrationPlayer: MockDemoPlayer(),
@@ -1094,16 +1095,16 @@ struct SpeakingAssessmentViewModelTests {
         #expect(viewModel.transcript.isEmpty)
         #expect(!viewModel.isPlayingDemo)
         #expect(demo.stopCallCount > stopCallsBeforeDelete)
-        #expect(viewModel.selectedSample.customID == second.id)
+        #expect(viewModel.selectedSample?.customID == second.id)
         #expect(viewModel.samples.compactMap(\.customID) == [second.id])
-        #expect(viewModel.samples.count == SpeakingSamples.all.count + 1)
+        #expect(viewModel.samples.count == 1)
         #expect(store.records.count == 1)
         #expect(!FileManager.default.fileExists(atPath: audioURL.path))
 
         viewModel.deleteCustomSample(id: second.id)
 
-        #expect(viewModel.selectedSample == SpeakingSamples.all[0])
-        #expect(viewModel.samples.count == SpeakingSamples.all.count)
+        #expect(viewModel.selectedSample == nil)
+        #expect(viewModel.samples.isEmpty)
         #expect(viewModel.phase == .ready)
         #expect(viewModel.assessment == nil)
     }
@@ -1116,7 +1117,7 @@ struct SpeakingAssessmentViewModelTests {
         let second = try addCustomSample(to: store, text: "Second sentence.", fileName: "second.m4a")
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -1133,7 +1134,7 @@ struct SpeakingAssessmentViewModelTests {
 
         viewModel.deleteCustomSample(id: second.id)
 
-        #expect(viewModel.selectedSample.customID == first.id)
+        #expect(viewModel.selectedSample?.customID == first.id)
         #expect(viewModel.phase == .result)
         #expect(viewModel.assessment != nil)
         #expect(viewModel.samples.compactMap(\.customID) == [first.id])
@@ -1147,7 +1148,7 @@ struct SpeakingAssessmentViewModelTests {
         let record = try addCustomSample(to: store, text: "Hello there.")
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(results: [
                 .success(SpeechTranscript(text: "Hello there.")),
@@ -1191,7 +1192,7 @@ struct SpeakingAssessmentViewModelTests {
         let record = try addCustomSample(to: store, text: "I usually go to school by bike.")
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(
                 text: "Are you kuru school by bike",
@@ -1233,7 +1234,7 @@ struct SpeakingAssessmentViewModelTests {
         let record = try addCustomSample(to: store, text: "Hello there.")
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(
                 text: "Yellow bear",
@@ -1277,7 +1278,7 @@ struct SpeakingAssessmentViewModelTests {
         }
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -1306,7 +1307,7 @@ struct SpeakingAssessmentViewModelTests {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
         let saver = MockMistakeBookSaver()
-        let viewModel = SpeakingAssessmentViewModel(
+        let viewModel = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "Hello there."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -1339,7 +1340,7 @@ extension SpeakingAssessmentViewModelTests {
     @Test func practiceReturnsOrRestarts() async throws {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let vm = SpeakingAssessmentViewModel(
+        let vm = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
@@ -1354,7 +1355,7 @@ extension SpeakingAssessmentViewModelTests {
         await waitUntil { vm.phase == .result }
         let original = try #require(vm.assessment)
         vm.startPractice()
-        #expect(vm.isPracticePresented && vm.practicePlan?.sentence == vm.selectedSample.text)
+        #expect(vm.isPracticePresented && vm.practicePlan?.sentence == vm.selectedSample?.text)
         vm.finishPractice()
         #expect(vm.assessment == original && !vm.isPracticePresented)
         vm.startPractice()
@@ -1387,7 +1388,7 @@ extension SpeakingAssessmentViewModelTests {
     func selectionAfterLeavingDetail() async throws {
         let recorder = MockAudioRecorder()
         recorder.output = makeOutput()
-        let vm = SpeakingAssessmentViewModel(audioRecorder: recorder,
+        let vm = SpeakingAssessmentViewModel(samples: SpeakingSamples.all, audioRecorder: recorder,
             speechRecognizer: MockSpeechRecognizer(text: "I usually go to school by bike."),
             demonstrationPlayer: MockDemoPlayer(),
             userAudioPlayer: MockUserAudioPlayer(),
@@ -1415,7 +1416,7 @@ extension SpeakingAssessmentViewModelTests {
         let recorder = MockAudioRecorder()
         var response: CheckedContinuation<Bool, Never>?
         recorder.permissionHandler = { await withCheckedContinuation { response = $0 } }
-        let vm = SpeakingAssessmentViewModel(audioRecorder: recorder, demonstrationPlayer: MockDemoPlayer())
+        let vm = SpeakingAssessmentViewModel(samples: SpeakingSamples.all, audioRecorder: recorder, demonstrationPlayer: MockDemoPlayer())
         let request = Task { await vm.startRecording() }
         await waitUntil { response != nil }
         #expect(vm.isStartingRecording)
@@ -1434,7 +1435,7 @@ extension SpeakingAssessmentViewModelTests {
         let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
         recorder.startError = SpeakingError.recordingFailed("测试失败")
         recorder.output = makeOutput()
-        let vm = SpeakingAssessmentViewModel(audioRecorder: recorder, speechRecognizer: recognizer,
+        let vm = SpeakingAssessmentViewModel(samples: SpeakingSamples.all, audioRecorder: recorder, speechRecognizer: recognizer,
             demonstrationPlayer: MockDemoPlayer(), userAudioPlayer: MockUserAudioPlayer(), advisorProvider: { throw LLMError.missingConfiguration })
         await vm.startRecording()
         #expect(vm.errorMessage != nil && !vm.isStartingRecording)
@@ -1461,7 +1462,7 @@ extension SpeakingAssessmentViewModelTests {
     func optionalPlayback() async throws {
         let player = MockUserAudioPlayer()
         let recognizer = MockSpeechRecognizer(text: "I usually go to school by bike.")
-        let vm = SpeakingAssessmentViewModel(speechRecognizer: recognizer,
+        let vm = SpeakingAssessmentViewModel(samples: SpeakingSamples.all, speechRecognizer: recognizer,
             userAudioPlayer: player, advisorProvider: { throw LLMError.missingConfiguration })
         let url = try #require(SpeakingSamples.all.first?.demoAudioURL())
         await vm.importAudioFile(from: url)
@@ -1522,7 +1523,7 @@ extension SpeakingAssessmentViewModelTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let history = LearningHistory(samples: samples, configuration: .init(isStoredInMemoryOnly: true))
         let player = MockUserAudioPlayer()
-        let vm = SpeakingAssessmentViewModel(
+        let vm = SpeakingAssessmentViewModel(samples: SpeakingSamples.all,
             speechRecognizer: MockSpeechRecognizer(results: Array(repeating: .success(
                 SpeechTranscript(text: "I usually go to school by bike.")), count: 2)),
             userAudioPlayer: player, advisorProvider: { throw LLMError.missingConfiguration },
@@ -1547,7 +1548,7 @@ extension SpeakingAssessmentViewModelTests {
             await waitUntil { vm.phase == .result }
             #expect(vm.phase == .result)
             #expect(history.report.speakingCount == n)
-            #expect(vm.readingDates.count == 1 && vm.readingDates[vm.selectedSample.id] != nil)
+            #expect(vm.readingDates.count == 1 && vm.readingDates[vm.selectedSample?.id ?? ""] != nil)
             #expect(vm.readingDates == history.latestReadingDates)
             #expect(samples.records.isEmpty)
             vm.retryRecording()
