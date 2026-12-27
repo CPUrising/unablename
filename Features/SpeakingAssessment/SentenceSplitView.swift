@@ -120,13 +120,13 @@ struct SentenceSplitView: View {
                 ProgressView("正在分析当前句…")
                 Button("取消建议", role: .cancel) { cancelSuggestion() }
             } else {
-                Button("AI 语义分句") { asking = true }
+                Button("AI 语义分句") { stop(); asking = true }
                     .disabled(SemanticCuts(clip.text).tokens.count < 2)
-                    .alert("分析当前句？", isPresented: $asking) {
-                        Button("取消", role: .cancel) {}
-                        Button("发送文字") { propose() }
-                    } message: {
-                        Text("只向 DeepSeek 发送当前句的文字和词序号，不发送音频。请先删去姓名等个人信息。分句会保留当前句的起止时间。")
+                    .sheet(isPresented: $asking) {
+                        SplitModeConfirmation(text: clip.text) { mode in
+                            asking = false
+                            propose(mode)
+                        }
                     }
                 if let undo, undo.applied == split.clips {
                     Button("撤销语义分句") {
@@ -163,7 +163,7 @@ struct SentenceSplitView: View {
         proposing = nil
     }
 
-    private func propose() {
+    private func propose(_ mode: SemanticCuts.Mode) {
         stop()
         notice = nil
         message = nil
@@ -173,7 +173,7 @@ struct SentenceSplitView: View {
             defer { if !Task.isCancelled { proposing = nil } }
             do {
                 let client = OpenAICompatibleLLMClient(configuration: try LLMConfiguration.loadFromBundle())
-                let cuts = try await SemanticCuts(original.clips[i].text).request(client)
+                let cuts = try await SemanticCuts(original.clips[i].text, mode: mode).request(client)
                 guard !Task.isCancelled else { return }
                 guard !cuts.isEmpty else {
                     notice = "建议保留当前句。"
@@ -314,5 +314,45 @@ private extension SentenceSplitView {
             destination = nil
             message = "音频已保存，请重新选择文件夹。重试不会重复添加。"
         }
+    }
+}
+
+private struct SplitModeConfirmation: View {
+    let text: String
+    let send: (SemanticCuts.Mode) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var mode = SemanticCuts.Mode.sentence
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("分句方式", selection: $mode) {
+                        ForEach(SemanticCuts.Mode.allCases, id: \.self) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(mode == .sentence
+                         ? "只在完整句子之间拆分，长句也保留整句。"
+                         : "把长句按意思拆成几段，方便逐段跟读。")
+                        .font(.subheadline)
+                }
+                Section {
+                    Text(text)
+                } header: { Text("将发送的文字") } footer: {
+                    Text("只向 DeepSeek 发送以上文字和词序号，不发送音频。请先删去姓名等个人信息。分句会保留这段原声的起止时间。")
+                }
+                Button("发送文字") { send(mode) }
+            }
+            .navigationTitle("AI 语义分句")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.large])
     }
 }

@@ -82,3 +82,38 @@ extension BoundaryTests {
         #expect(SentenceSplit.refined(left: 0.8, right: 1.2, levels: [Float](repeating: 0, count: 200)) == 1)
     }
 }
+
+extension BoundaryTests {
+    @Test(arguments: ["When I was six years old, I saw a magnificent picture.",
+                      "We went home. It was late.", "we went home it was late", "Come here."])
+    func modeChangesOnlyInstructions(text: String) throws {
+        let sentence = SemanticCuts(text)
+        let phrase = SemanticCuts(text, mode: .phrase)
+        #expect(sentence.mode == .sentence)
+        #expect(sentence.messages.first?.content.contains("只在两个独立完整句子之间切分") == true)
+        #expect(phrase.messages.first?.content.contains("自然意群") == true)
+        #expect(sentence.messages.last?.content == phrase.messages.last?.content)
+        #expect(try sentence.parse("[]").isEmpty)
+        #expect(try phrase.parse("[]").isEmpty)
+    }
+}
+
+extension BoundaryTests {
+    @Test(arguments: SemanticCuts.Mode.allCases)
+    func preserveDraft(mode: SemanticCuts.Mode) throws {
+        let text = "When I was six years old, I saw a magnificent picture."
+        let original = SentenceSplit(duration: 8, clips: [
+            SentenceClip(start: 0, end: 1, text: "Before."),
+            SentenceClip(start: 1, end: 7, text: text, selected: false),
+            SentenceClip(start: 7, end: 8, text: "After.")])
+        let plan = SemanticCuts(text, mode: mode)
+        let unchanged = try original.subdividing(1, after: plan.parse("[]"), timings: [])
+        #expect(unchanged.clips == original.clips)
+        #expect(throws: BoundaryError.invalid) { try plan.parse("[6,6]") }
+        let result = try original.subdividing(1, after: plan.parse("[6]"), timings: [])
+        #expect(result.clips[1].start == 1 && result.clips[2].end == 7)
+        #expect(result.clips[1].text == "When I was six years old,")
+        #expect(!result.clips[1].selected && !result.clips[2].selected)
+        #expect(original.clips.count == 3 && original.clips[1].text == text)
+    }
+}
