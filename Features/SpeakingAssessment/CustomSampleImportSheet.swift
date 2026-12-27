@@ -5,6 +5,8 @@ struct CustomSampleImportSheet: View {
     @Environment(LearningFolderStore.self) private var folders
     @Binding var destination: UUID?
     let samples: [SpeakingSample]
+    let batchStore: CustomSampleStore?
+    let onBatch: (CustomSpeakingSampleRecord, UUID?) -> Void
     let openExisting: (SpeakingSample) -> Void
     @State private var duplicate: SpeakingSample?
     let onSaved: (CustomSpeakingSampleRecord) -> Void
@@ -82,6 +84,20 @@ struct CustomSampleImportSheet: View {
     private var confirmationView: some View {
         if let draft = viewModel.draft {
             summaryRow(draft)
+            if let batchStore {
+                NavigationLink {
+                    SentenceSplitView(draft: draft, store: batchStore, samples: samples, destination: $destination) { first, folder in
+                        onBatch(first, folder)
+                        dismiss()
+                    }
+                } label: {
+                    Label("按句拆分", systemImage: "scissors").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                Text("可先在下方校对整篇英文。每行一句有助于定位切点。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
 
             if let notice = draft.notice {
                 noticeBox(notice)

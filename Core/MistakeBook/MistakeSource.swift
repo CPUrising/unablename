@@ -26,7 +26,7 @@ struct MistakeSources {
         }
         for sample in bundled { titles[.reading(sample.id)] = sample.fileName }
         for item in audio ?? [] {
-            titles[.reading(SpeakingSample.customKey(item.id))] = item.displayFileName
+            titles[.reading(SpeakingSample.customKey(item.id))] = item.origin?.title(file: item.displayFileName) ?? item.displayFileName
         }
     }
 

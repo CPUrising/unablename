@@ -62,6 +62,7 @@ final class CustomSampleStore: CustomSampleStoring {
         self.fileManager = fileManager
         self.now = now
         load()
+        if storageWarning == nil { cleanUncommittedBatches() }
     }
 
     func load() {
@@ -204,5 +205,54 @@ final class CustomSampleStore: CustomSampleStoring {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+}
+
+extension CustomSampleStore {
+    private func cleanUncommittedBatches() {
+        let saved = Set(records.compactMap { $0.origin?.batch })
+        let items = (try? fileManager.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
+        for item in items {
+            let name = item.lastPathComponent
+            guard let prefix = [".pending-", "split-"].first(where: { name.hasPrefix($0) }),
+                  let batch = UUID(uuidString: String(name.dropFirst(prefix.count))),
+                  !saved.contains(batch) else { continue }
+            try? fileManager.removeItem(at: item)
+        }
+    }
+
+    func saveClips(_ split: SentenceSplit, source: URL, file: String,
+                   analysis: SampleAnalysisRecord = .empty) async throws -> [CustomSpeakingSampleRecord] {
+        guard storageWarning == nil, split.issue == nil else { throw CustomSampleStoreError.writeFailed }
+        let batch = UUID()
+        let name = "split-" + batch.uuidString
+        let staging = rootDirectory.appendingPathComponent(".pending-" + batch.uuidString)
+        let directory = rootDirectory.appendingPathComponent(name)
+        try ensureDirectory()
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
+        var moved = false
+        var saved = false
+        defer {
+            if !saved { try? fileManager.removeItem(at: moved ? directory : staging) }
+        }
+        let timestamp = now()
+        var added: [CustomSpeakingSampleRecord] = []
+        for (index, clip) in split.clips.enumerated() where clip.selected {
+            let id = UUID()
+            let filename = id.uuidString + ".caf"
+            try await ClipAudio.export(clip, from: source, to: staging.appendingPathComponent(filename))
+            var record = CustomSpeakingSampleRecord(id: id, confirmedText: clip.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                originalRecognizedText: nil, originalFileName: file, audioFileName: name + "/" + filename,
+                duration: clip.duration, createdAt: timestamp, analysis: analysis)
+            record.origin = SentenceOrigin(batch: batch, number: index + 1, start: clip.start, end: clip.end)
+            added.append(record)
+        }
+        try Task.checkCancellation()
+        try fileManager.moveItem(at: staging, to: directory)
+        moved = true
+        try Task.checkCancellation()
+        try commit(added + records)
+        saved = true
+        return added
     }
 }

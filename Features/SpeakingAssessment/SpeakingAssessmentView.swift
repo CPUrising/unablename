@@ -48,7 +48,7 @@ struct SpeakingAssessmentView: View {
                         destination = browser.scope.id
                         addingSample = true
                     }
-                    Text("选择示范音频，识别后可修改句子。")
+                    Text("可导入 5 分钟内的示范音频，整段保存或按句拆分。")
                         .font(CoachTheme.note).foregroundStyle(CoachTheme.muted)
                     if let warning = viewModel.storageWarning { storageWarningBanner(warning) }
                     if let error = viewModel.errorMessage { errorBanner(error) }
@@ -87,7 +87,7 @@ struct SpeakingAssessmentView: View {
             .fileImporter(isPresented: $addingSample, allowedContentTypes: [.audio]) { result in
                 switch result {
                 case .success(let url):
-                    importViewModel.importAudio(from: url)
+                    importViewModel.importAudio(from: url, allowManualSplit: true)
                     isImportSheetPresented = true
                 case .failure(let error):
                     viewModel.handleFileImportFailure(error)
@@ -109,6 +109,13 @@ struct SpeakingAssessmentView: View {
                     viewModel: importViewModel,
                     destination: $destination,
                     samples: viewModel.samples,
+                    batchStore: viewModel.customStore as? CustomSampleStore,
+                    onBatch: { first, folder in
+                        viewModel.handleCustomSampleSaved(first)
+                        browser = SpeakingBrowse(scope: folder.map(SpeakingBrowse.Scope.folder) ?? .all, order: .added)
+                        missingFolder = false
+                        selection = MaterialSelection()
+                    },
                     openExisting: { existingSample = $0 },
                     onSaved: { record in
                         viewModel.handleCustomSampleSaved(record)
@@ -268,7 +275,7 @@ struct SpeakingAssessmentView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        if let title = folders.tree.titles[.reading(sample.id)] {
+                        if let title = folders.tree.titles[.reading(sample.id)] ?? sample.origin?.title(file: sample.fileName) {
                             Text(title).font(.headline)
                         }
                         if selection.active && sample.customID == nil {

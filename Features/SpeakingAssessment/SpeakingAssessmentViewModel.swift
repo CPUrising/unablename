@@ -636,7 +636,8 @@ final class SpeakingAssessmentViewModel {
                 text: record.confirmedText,
                 audioURL: customStore.audioURL(for: record),
                 fileName: record.displayFileName,
-                duration: record.duration
+                duration: record.duration,
+                origin: record.origin
             )
         }
         samples = customSamples + builtInSamples

@@ -35,12 +35,12 @@ struct SpeakingBrowse {
         let rows = samples.filter {
             scope.includes($0, tree: tree) && (!favoritesOnly || tree.favorites.contains(.reading($0.id)))
                 && (term.isEmpty || tree.titles[.reading($0.id)]?.localizedCaseInsensitiveContains(term) == true || $0.text.localizedCaseInsensitiveContains(term)
-                || $0.fileName.localizedCaseInsensitiveContains(term))
+                || $0.fileName.localizedCaseInsensitiveContains(term) || $0.defaultTitle.localizedCaseInsensitiveContains(term))
         }
         return rows.sorted { lhs, rhs in
             if order == .name {
-                let comparison = (tree.titles[.reading(lhs.id)] ?? lhs.fileName)
-                    .localizedStandardCompare(tree.titles[.reading(rhs.id)] ?? rhs.fileName)
+                let comparison = (tree.titles[.reading(lhs.id)] ?? lhs.defaultTitle)
+                    .localizedStandardCompare(tree.titles[.reading(rhs.id)] ?? rhs.defaultTitle)
                 return comparison == .orderedSame ? lhs.id < rhs.id : comparison == .orderedAscending
             }
             return Self.newer(lhs, rhs, dates: order == .added ? added : dates)
@@ -50,7 +50,11 @@ struct SpeakingBrowse {
     private static func newer(_ lhs: SpeakingSample, _ rhs: SpeakingSample, dates: [String: Date]) -> Bool {
         let a = dates[lhs.id] ?? .distantPast
         let b = dates[rhs.id] ?? .distantPast
-        return a == b ? lhs.id < rhs.id : a > b
+        if a != b { return a > b }
+        let left = lhs.origin.map { $0.batch.uuidString } ?? lhs.id
+        let right = rhs.origin.map { $0.batch.uuidString } ?? rhs.id
+        if left != right { return left < right }
+        return (lhs.origin?.number ?? 0) < (rhs.origin?.number ?? 0)
     }
 
     func recent(_ samples: [SpeakingSample], dates: [String: Date]) -> [SpeakingSample] {
@@ -70,6 +74,33 @@ extension SpeakingBrowse {
         if let destination {
             try store.update { try $0.assign(.reading(SpeakingSample.customKey(id)), to: destination) }
             scope = .folder(destination)
+        }
+    }
+}
+
+extension SentenceSplit {
+    func duplicates(in samples: [SpeakingSample], file: String) -> Set<UUID> {
+        // 转写可能省略标点或改变大小写，按跟读评分使用的词序比较。
+        let existing = Set(samples.map { WordAligner.normalizeWords($0.text) })
+        return Set(clips.filter { clip in
+            guard clip.selected else { return false }
+            let words = WordAligner.normalizeWords(clip.text)
+            if !words.isEmpty && existing.contains(words) { return true }
+            return samples.contains { sample in
+                guard let origin = sample.origin, sample.fileName == file else { return false }
+                return abs(origin.start - clip.start) < 0.05 && abs(origin.end - clip.end) < 0.05
+            }
+        }.map(\.id))
+    }
+}
+
+extension LearningFolderStore {
+    func placeBatch(_ records: [CustomSpeakingSampleRecord], in folder: UUID?) throws {
+        guard let folder else { return }
+        try update { tree in
+            for record in records {
+                try tree.assign(.reading(SpeakingSample.customKey(record.id)), to: folder)
+            }
         }
     }
 }

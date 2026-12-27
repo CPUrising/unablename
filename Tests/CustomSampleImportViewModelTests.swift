@@ -242,6 +242,14 @@ struct CustomSampleImportViewModelTests {
         #expect(recognizer.authorizationRequestCount == 0)
         #expect(tempFileCount(in: tempDir) == 0)
 
+        unconfigured.importAudio(from: source, allowManualSplit: true)
+        await waitUntil { unconfigured.phase == .awaitingConfirmation }
+        #expect(unconfigured.draft?.duration == 90)
+        #expect(unconfigured.draft?.notice?.contains("按句拆分") == true)
+        #expect(recognizer.authorizationRequestCount == 0)
+        unconfigured.cancel()
+        #expect(tempFileCount(in: tempDir) == 0)
+
         let transcriber = ImportMockTranscriber()
         let configured = makeViewModel(
             store: MockCustomSampleStore(),

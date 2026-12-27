@@ -24,6 +24,7 @@ final class CustomSampleImportViewModel {
         var isRemoteResult: Bool
         var hasRemoteResult: Bool
         var notice: String?
+        var timings: [SpeechTiming] = []
     }
 
     private(set) var phase: Phase = .idle
@@ -98,10 +99,10 @@ final class CustomSampleImportViewModel {
         case .tooLong:
             let count = CustomSampleImportPolicy.wordCount(in: draft.editableText)
             if draft.isRemoteResult {
-                return "目标句有 \(count) 词，超过 \(CustomSampleImportPolicy.remoteMaxWordCount) 词上限；请编辑精简或重新选择音频。"
+                return "目标句有 \(count) 词，超过 \(CustomSampleImportPolicy.remoteMaxWordCount) 词上限；可按句拆分或编辑精简。"
             }
             if draft.originalRecognizedText != nil, count > CustomSampleImportPolicy.localMaxWordCount {
-                return "本机识别到 \(count) 词，超过 \(CustomSampleImportPolicy.localMaxWordCount) 词上限；可改用大模型识别或编辑精简后再保存。"
+                return "本机识别到 \(count) 词，超过 \(CustomSampleImportPolicy.localMaxWordCount) 词上限；可按句拆分、改用大模型识别或编辑精简。"
             }
             return "目标句有 \(count) 词，超过 \(CustomSampleImportPolicy.remoteMaxWordCount) 词上限；请编辑精简。"
         }
@@ -109,14 +110,14 @@ final class CustomSampleImportViewModel {
 
     // MARK: - Actions
 
-    func importAudio(from url: URL) {
+    func importAudio(from url: URL, allowManualSplit: Bool = false) {
         cancelTasks()
         cleanupTempFile()
         draft = nil
         phase = .validating
 
         importTask = Task { [weak self] in
-            await self?.runImport(from: url)
+            await self?.runImport(from: url, allowManualSplit: allowManualSplit)
         }
     }
 
@@ -195,7 +196,7 @@ final class CustomSampleImportViewModel {
         tempFileURL = nil
     }
 
-    private func runImport(from url: URL) async {
+    private func runImport(from url: URL, allowManualSplit: Bool) async {
         let didStartAccessing = url.startAccessingSecurityScopedResource()
         defer {
             if didStartAccessing {
@@ -229,7 +230,7 @@ final class CustomSampleImportViewModel {
             phase = .failed(CustomSampleImportPolicy.overDurationHint)
             return
         }
-        if route == .remoteOnly, audioTranscriber == nil {
+        if route == .remoteOnly, audioTranscriber == nil, !allowManualSplit {
             cleanupTempFile()
             phase = .failed(CustomSampleImportPolicy.remoteNotConfiguredHint)
             return
@@ -263,7 +264,7 @@ final class CustomSampleImportViewModel {
         case .localOnly:
             await runLocalRecognition(audioURL: destination)
         case .remoteOnly:
-            draft?.notice = "该音频超过 \(Int(CustomSampleImportPolicy.localMaxDuration)) 秒，本机识别不支持；可点击“使用大模型识别”（会把音频上传到配置的大模型服务），或重新选择更短的音频。"
+            draft?.notice = audioTranscriber == nil ? "超过 60 秒且未配置模型转写。可以手动输入原文，或直接按句拆分再填入英文。" : "该音频超过 \(Int(CustomSampleImportPolicy.localMaxDuration)) 秒，本机识别不支持；可点击“使用大模型识别”（会把音频上传到配置的大模型服务），或重新选择更短的音频。"
             phase = .awaitingConfirmation
         case .overLimit:
             break
@@ -294,7 +295,12 @@ final class CustomSampleImportViewModel {
         }
 
         do {
-            let transcript = try await speechRecognizer.transcribe(audioURL: audioURL)
+            let transcript: SpeechTranscript
+            if let device = speechRecognizer as? SpeechFrameworkRecognizer {
+                transcript = try await device.localDemonstration(audioURL)
+            } else {
+                transcript = try await speechRecognizer.transcribe(audioURL: audioURL)
+            }
             guard !Task.isCancelled else { return }
             let trimmed = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
@@ -318,10 +324,11 @@ final class CustomSampleImportViewModel {
             if draft?.originalRecognizedText == nil {
                 draft?.originalRecognizedText = trimmed
             }
+            draft?.timings = transcript.timings
             draft?.isRemoteResult = false
             let count = CustomSampleImportPolicy.wordCount(in: trimmed)
             if count > CustomSampleImportPolicy.localMaxWordCount {
-                draft?.notice = "识别到 \(count) 词，超过本机 \(CustomSampleImportPolicy.localMaxWordCount) 词上限；可改用大模型识别或编辑精简后再保存。"
+                draft?.notice = "识别到 \(count) 词，超过本机 \(CustomSampleImportPolicy.localMaxWordCount) 词上限；可按句拆分、改用大模型识别或编辑精简。"
             } else {
                 draft?.notice = nil
             }
@@ -360,11 +367,12 @@ final class CustomSampleImportViewModel {
             if draft?.originalRecognizedText == nil {
                 draft?.originalRecognizedText = trimmed
             }
+            draft?.timings = []
             draft?.isRemoteResult = true
             draft?.hasRemoteResult = true
             let count = CustomSampleImportPolicy.wordCount(in: trimmed)
             if count > CustomSampleImportPolicy.remoteMaxWordCount {
-                draft?.notice = "大模型识别到 \(count) 词，超过 \(CustomSampleImportPolicy.remoteMaxWordCount) 词上限；请编辑精简或重新选择音频。"
+                draft?.notice = "大模型识别到 \(count) 词，超过 \(CustomSampleImportPolicy.remoteMaxWordCount) 词上限；可按句拆分或编辑精简。"
             } else {
                 draft?.notice = nil
             }

@@ -166,6 +166,17 @@ struct EvaluationSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+struct SentenceOrigin: Codable, Equatable, Sendable {
+    let batch: UUID
+    let number: Int
+    let start: Double
+    let end: Double
+
+    func title(file: String) -> String {
+        (file as NSString).deletingPathExtension + String(format: " · %03d", number)
+    }
+}
+
 struct CustomSpeakingSampleRecord: Codable, Equatable, Sendable {
     static let fallbackDisplayFileName = "未命名音频"
 
@@ -178,6 +189,7 @@ struct CustomSpeakingSampleRecord: Codable, Equatable, Sendable {
     let createdAt: Date
     let updatedAt: Date
     let analysis: SampleAnalysisRecord
+    var origin: SentenceOrigin?
     var evaluationHistory: [EvaluationSnapshot]
 
     var displayFileName: String {
@@ -195,6 +207,7 @@ struct CustomSpeakingSampleRecord: Codable, Equatable, Sendable {
         case createdAt
         case updatedAt
         case analysis
+        case origin
         case evaluationHistory
     }
 
@@ -233,6 +246,7 @@ struct CustomSpeakingSampleRecord: Codable, Equatable, Sendable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
         analysis = try container.decodeIfPresent(SampleAnalysisRecord.self, forKey: .analysis) ?? .empty
+        origin = try container.decodeIfPresent(SentenceOrigin.self, forKey: .origin)
         evaluationHistory = try container.decodeIfPresent([EvaluationSnapshot].self, forKey: .evaluationHistory) ?? []
     }
 }

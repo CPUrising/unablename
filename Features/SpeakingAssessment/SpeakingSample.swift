@@ -12,6 +12,8 @@ struct SpeakingSample: Identifiable, Equatable {
     let customID: UUID?
     let fileName: String
     let duration: TimeInterval?
+    var origin: SentenceOrigin?
+    var defaultTitle: String { origin?.title(file: fileName) ?? fileName }
 
     init(
         id: String,
@@ -35,8 +37,10 @@ struct SpeakingSample: Identifiable, Equatable {
         text: String,
         audioURL: URL,
         fileName: String,
-        duration: TimeInterval? = nil
+        duration: TimeInterval? = nil,
+        origin: SentenceOrigin? = nil
     ) {
+        self.origin = origin
         self.id = Self.customKey(customID)
         self.text = text
         self.source = .custom(audioURL: audioURL)

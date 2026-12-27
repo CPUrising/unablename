@@ -107,7 +107,7 @@ final class MistakeBookStore: MistakeBookSaving {
         if let sample {
             let key = MaterialKey.reading(sample.id)
             record.sourceID = sample.id
-            record.sourceTitle = folders?.tree.titles[key] ?? sample.fileName
+            record.sourceTitle = folders?.tree.titles[key] ?? sample.defaultTitle
             if folders?.available == true { record.sourcePath = folders?.tree.title(for: key) }
         }
         try insertAndSync(records: [record], resetMasteredFor: weakKeys(of: [record]))

@@ -3,13 +3,16 @@ import Foundation
 struct SpeechTranscript: Equatable {
     let text: String
     let averagePauseDuration: TimeInterval?
+    let timings: [SpeechTiming]
     let alternativeTexts: [String]
 
     init(
         text: String,
         averagePauseDuration: TimeInterval? = nil,
-        alternativeTexts: [String] = []
+        alternativeTexts: [String] = [],
+        timings: [SpeechTiming] = []
     ) {
+        self.timings = timings
         self.text = text
         self.averagePauseDuration = averagePauseDuration
         self.alternativeTexts = alternativeTexts
