@@ -4,6 +4,9 @@ struct CustomSampleImportSheet: View {
     @Bindable var viewModel: CustomSampleImportViewModel
     @Environment(LearningFolderStore.self) private var folders
     @Binding var destination: UUID?
+    let samples: [SpeakingSample]
+    let openExisting: (SpeakingSample) -> Void
+    @State private var duplicate: SpeakingSample?
     let onSaved: (CustomSpeakingSampleRecord) -> Void
     let onReselect: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -138,10 +141,10 @@ struct CustomSampleImportSheet: View {
             }
 
             Button {
-                if let record = viewModel.save() {
-                    onSaved(record)
-                    dismiss()
+                duplicate = samples.first {
+                    $0.resembles(text: draft.editableText, file: draft.sourceFileName, seconds: draft.duration)
                 }
+                if duplicate == nil { save() }
             } label: {
                 Label("保存为目标句", systemImage: "checkmark.circle.fill")
                     .frame(maxWidth: .infinity)
@@ -149,6 +152,17 @@ struct CustomSampleImportSheet: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(!viewModel.canSave)
+            .alert("可能已有这条素材", isPresented: Binding(get: { duplicate != nil },
+                set: { if !$0 { duplicate = nil } }), presenting: duplicate) { sample in
+                Button("放弃本次导入并查看已有素材") {
+                    openExisting(sample)
+                    dismiss()
+                }
+                Button("保留两份") { save() }
+                Button("取消", role: .cancel) {}
+            } message: { sample in
+                Text("\(sample.fileName)\n\(sample.text)")
+            }
 
             Button {
                 onReselect()
@@ -157,6 +171,13 @@ struct CustomSampleImportSheet: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
+        }
+    }
+
+    private func save() {
+        if let record = viewModel.save() {
+            onSaved(record)
+            dismiss()
         }
     }
 

@@ -199,6 +199,7 @@ struct MaterialPath: View {
 
     var body: some View {
         if store.available {
+            if store.tree.favorites.contains(key) { Label("已收藏", systemImage: "star.fill").font(CoachTheme.note) }
             Label(store.tree.title(for: key), systemImage: "folder")
                 .font(CoachTheme.note)
                 .foregroundStyle(CoachTheme.muted)

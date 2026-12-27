@@ -24,19 +24,22 @@ enum HomeworkScope: Equatable {
     }
 }
 
-struct HomeworkQuery {
+struct HomeworkQuery: Equatable {
     enum Period: String, CaseIterable {
         case all = "全部日期", month = "本月", range = "自选日期", pending = "未练习"
     }
+    var favoritesOnly = false
     var text = ""
     var period = Period.all
     var start = Date()
     var end = Date()
     var keyword: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var active: Bool { !keyword.isEmpty || period != .all }
+    var active: Bool { favoritesOnly || !keyword.isEmpty || period != .all }
 
-    func matches(_ entry: HomeworkEntry, now: Date, calendar: Calendar = .current) -> Bool {
-        guard keyword.isEmpty || entry.question.localizedCaseInsensitiveContains(keyword) else { return false }
+    func matches(_ entry: HomeworkEntry, now: Date, calendar: Calendar = .current, tree: FolderTree = FolderTree()) -> Bool {
+        let key = MaterialKey.homework(entry.id)
+        if favoritesOnly && !tree.favorites.contains(key) { return false }
+        guard keyword.isEmpty || tree.titles[key]?.localizedCaseInsensitiveContains(keyword) == true || entry.question.localizedCaseInsensitiveContains(keyword) else { return false }
         if period == .all { return true }
         if period == .pending { return entry.sampleID != nil }
         guard entry.sampleID == nil else { return false }

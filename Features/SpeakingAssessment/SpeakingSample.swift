@@ -92,3 +92,12 @@ enum SpeakingSamples {
         return AudioFileValidator.duration(of: url)
     }
 }
+
+extension SpeakingSample {
+    func resembles(text candidate: String, file: String, seconds: TimeInterval) -> Bool {
+        let sentence = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sentence.isEmpty && text.caseInsensitiveCompare(sentence) == .orderedSame { return true }
+        guard let duration, !file.isEmpty else { return false }
+        return fileName.caseInsensitiveCompare(file) == .orderedSame && abs(duration - seconds) <= 1
+    }
+}

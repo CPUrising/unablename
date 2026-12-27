@@ -128,13 +128,16 @@ final class HomeworkLibrary {
         }
     }
 
-    func delete(id: UUID) {
-        guard let context, let index = entries.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func delete(id: UUID) -> Bool {
+        guard let context, let index = entries.firstIndex(where: { $0.id == id }) else { return false }
         context.delete(entries[index])
         if persist(context) {
             entries.remove(at: index)
             folders?.synchronize { $0.reconcile(homework: Set(entries.map(\.id))) }
+            return true
         }
+        return false
     }
 
     func reclassify(id: UUID, as choice: HomeworkKind?) {
@@ -175,6 +178,15 @@ final class HomeworkLibrary {
         }
     }
 
+    func matchingText(_ text: String, editing id: UUID?, usingImage: Bool) -> HomeworkEntry? {
+        let original = entries.first { $0.id == id }
+        guard !usingImage, original?.separateImage != true, original?.worksheetImage == nil else { return nil }
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return entries.first {
+            $0.sampleID == nil && $0.worksheetImage == nil && $0.separateImage != true && $0.question == question
+        }
+    }
+
     @discardableResult
     func submit(_ text: String, editing id: UUID? = nil, choice: Choice = .unchanged, usingImage: Bool = false,
                 destination: HomeworkDestination = .automatic(nil)) -> UUID? {
@@ -182,11 +194,7 @@ final class HomeworkLibrary {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let context, !question.isEmpty else { return nil }
         let original = entries.first { $0.id == id }
-        // 相同文字可以对应不同插图，保留各自的题目身份。
-        let separate = usingImage || original?.separateImage == true || original?.worksheetImage != nil
-        let match = !separate ? entries.first {
-            $0.sampleID == nil && $0.worksheetImage == nil && $0.separateImage != true && $0.question == question
-        } : nil
+        let match = matchingText(question, editing: id, usingImage: usingImage)
         let entry = match ?? original ?? HomeworkEntry(question: question)
         let remaining = entries.filter { $0 !== entry && $0 !== original }
         let manual: HomeworkKind?

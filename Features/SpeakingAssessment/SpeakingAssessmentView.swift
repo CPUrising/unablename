@@ -6,12 +6,15 @@ struct SpeakingAssessmentView: View {
     @Environment(LearningFolderStore.self) private var folders
     @State private var browser = SpeakingBrowse()
     @State private var missingFolder = false
+    @State private var edit = MaterialEdit()
+    @State private var selection = MaterialSelection()
     @State private var folderRequest: FolderRequest?
     @State private var viewModel: SpeakingAssessmentViewModel
     @State private var importViewModel: CustomSampleImportViewModel
     @State private var showingDetail = false
     @State private var failedPlacement: String?
     @State private var destination: UUID?
+    @State private var existingSample: SpeakingSample?
     @State private var addingSample = false
     @State private var choosingReading = false
     @State private var isImportSheetPresented = false
@@ -55,7 +58,7 @@ struct SpeakingAssessmentView: View {
                         Button("重新选择文件夹") { folderRequest = .assign(.reading(key)) }
                     }
                     folderControls
-                    recentSamples
+                    if !selection.active { recentSamples }
                     sampleList
                 }
                 .padding(CoachTheme.Space.page)
@@ -63,6 +66,9 @@ struct SpeakingAssessmentView: View {
             .background(CoachTheme.canvas)
             .foregroundStyle(CoachTheme.ink)
             .navigationTitle("口语跟读")
+            .onChange(of: browser.scope) { selection.clear() }
+            .onChange(of: browser.favoritesOnly) { selection.clear() }
+            .onChange(of: browser.search) { selection.clear() }
             .onChange(of: folders.tree.assignments) { _, assignments in
                 if let key = failedPlacement, assignments[.reading(key)] != nil { failedPlacement = nil }
             }
@@ -72,6 +78,7 @@ struct SpeakingAssessmentView: View {
                     missingFolder = true
                 }
             }
+            .modifier(MaterialEditor(edit: $edit))
             .sheet(item: $folderRequest) { FolderBrowser(request: $0) }
             .navigationDestination(isPresented: $showingDetail) { readingDetail }
             .onChange(of: showingDetail) { _, _ in
@@ -88,6 +95,11 @@ struct SpeakingAssessmentView: View {
             }
             .sheet(isPresented: $isImportSheetPresented, onDismiss: {
                 importViewModel.cancel()
+                if let existingSample {
+                    viewModel.selectSample(existingSample)
+                    self.existingSample = nil
+                    showingDetail = true
+                }
                 if shouldReselectAfterImport {
                     shouldReselectAfterImport = false
                     addingSample = true
@@ -96,6 +108,8 @@ struct SpeakingAssessmentView: View {
                 CustomSampleImportSheet(
                     viewModel: importViewModel,
                     destination: $destination,
+                    samples: viewModel.samples,
+                    openExisting: { existingSample = $0 },
                     onSaved: { record in
                         viewModel.handleCustomSampleSaved(record)
                         placeImport(record.id)
@@ -124,7 +138,7 @@ struct SpeakingAssessmentView: View {
                     pendingDeleteSample = nil
                 }
             } message: {
-                Text("删除后该音频与评测历史会一并移除，其他目标句不受影响。")
+                Text("删除后该音频与评测历史会一并移除，学习报告会随之更新。")
             }
         }
     }
@@ -232,18 +246,34 @@ struct SpeakingAssessmentView: View {
     private func targetRow(_ sample: SpeakingSample) -> some View {
         let isSelected = sample == viewModel.selectedSample
         return HStack(alignment: .top, spacing: 10) {
+            if selection.active {
+                Button { selection.toggle(.reading(sample.id)) } label: {
+                    Image(systemName: selection.keys.contains(.reading(sample.id)) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(CoachTheme.accent).frame(width: 36, height: 44)
+                }
+                .accessibilityLabel(selection.keys.contains(.reading(sample.id)) ? "取消选中" : "选中")
+            }
             Button {
+                if selection.active { selection.toggle(.reading(sample.id)); return }
                 viewModel.selectSample(sample)
                 showingDetail = true
             } label: {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                        .font(.body)
-                        .foregroundStyle(isSelected ? CoachTheme.accent : CoachTheme.muted)
-                        .padding(.top, 1)
-                        .accessibilityHidden(true)
+                    if !selection.active {
+                        Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                            .font(.body)
+                            .foregroundStyle(isSelected ? CoachTheme.accent : CoachTheme.muted)
+                            .padding(.top, 1)
+                            .accessibilityHidden(true)
+                    }
 
                     VStack(alignment: .leading, spacing: 6) {
+                        if let title = folders.tree.titles[.reading(sample.id)] {
+                            Text(title).font(.headline)
+                        }
+                        if selection.active && sample.customID == nil {
+                            Label("受保护", systemImage: "lock").font(CoachTheme.note)
+                        }
                         Text(sample.text)
                             .font(CoachTheme.action)
                             .multilineTextAlignment(.leading)
@@ -256,29 +286,32 @@ struct SpeakingAssessmentView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityAddTraits((selection.active ? selection.keys.contains(.reading(sample.id)) : isSelected) ? .isSelected : [])
 
-            Menu {
-                Button("选择文件夹", systemImage: "folder") {
-                    folderRequest = .assign(.reading(sample.id))
-                }
-                .disabled(!folders.available)
-                if sample.customID != nil {
-                    Button("删除素材", systemImage: "trash", role: .destructive) {
-                        pendingDeleteSample = sample
+            if !selection.active {
+                Menu {
+                    MaterialMenuItems(edit: $edit, key: .reading(sample.id)).disabled(!folders.available)
+                    Button("选择文件夹", systemImage: "folder") {
+                        folderRequest = .assign(.reading(sample.id))
                     }
+                    .disabled(!folders.available)
+                    if sample.customID != nil {
+                        Button("删除素材", systemImage: "trash", role: .destructive) {
+                            pendingDeleteSample = sample
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3)
+                        .frame(width: 44, height: 44)
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.title3)
-                    .frame(width: 44, height: 44)
+                .accessibilityLabel("管理跟读素材，\(sample.fileName)")
             }
-            .accessibilityLabel("管理跟读素材，\(sample.fileName)")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: CoachTheme.cardRadius)
-                .fill(isSelected ? CoachTheme.lavender : CoachTheme.surface)
+                .fill((selection.active ? selection.keys.contains(.reading(sample.id)) : isSelected) ? CoachTheme.lavender : CoachTheme.surface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: CoachTheme.cardRadius)
@@ -588,7 +621,7 @@ private extension SpeakingAssessmentView {
                             showingDetail = true
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(sample.text).lineLimit(2).multilineTextAlignment(.leading)
+                                Text(folders.tree.titles[.reading(sample.id)] ?? sample.text).lineLimit(2).multilineTextAlignment(.leading)
                                 audioMetaLabel(sample)
                             }
                             .frame(width: 172, alignment: .leading).padding(12)
@@ -609,6 +642,9 @@ private extension SpeakingAssessmentView {
         let rows = browser.results(viewModel.samples, tree: folders.tree, dates: viewModel.readingDates, added: added)
         HStack {
             Text("我的句子 · \(rows.count)").font(CoachTheme.action)
+            Button(selection.active ? "完成" : "选择") {
+                selection = MaterialSelection(active: !selection.active)
+            }.frame(minHeight: 44)
             Spacer()
             Menu {
                 Picker("排序", selection: $browser.order) {
@@ -620,15 +656,22 @@ private extension SpeakingAssessmentView {
                 Label(browser.order.rawValue, systemImage: "arrow.up.arrow.down").frame(minHeight: 44)
             }
         }
+        MaterialControls(selection: $selection, available: Set(rows.map { .reading($0.id) })) { key in
+            guard case .reading(let keyID) = key,
+                  let id = viewModel.samples.first(where: { $0.id == keyID })?.customID else { return false }
+            viewModel.deleteCustomSample(id: id)
+            return viewModel.customStore?.records.contains { $0.id == id } == false
+        }
         HStack {
             TextField("搜索原句、标题或文件名", text: $browser.search)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            Toggle("只看收藏", isOn: $browser.favoritesOnly).toggleStyle(.button)
             if !browser.search.isEmpty {
                 Button("清空") { browser.search = "" }.frame(minHeight: 44)
             }
         }
         if rows.isEmpty {
-            Text(browser.keyword.isEmpty ? "这里还没有句子，点上方「添加跟读素材」导入音频。" : "没有找到匹配的句子，试试其他关键词。")
+            Text(browser.keyword.isEmpty && !browser.favoritesOnly ? "这里还没有句子，点上方「添加跟读素材」导入音频。" : "没有找到匹配的句子，试试其他关键词。")
                 .foregroundStyle(CoachTheme.muted)
         }
         ForEach(rows) { sample in targetRow(sample) }

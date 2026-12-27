@@ -24,6 +24,7 @@ struct SpeakingBrowse {
     }
 
     var scope = Scope.all
+    var favoritesOnly = false
     var search = ""
     var order = Order.practiced
     var keyword: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -32,12 +33,14 @@ struct SpeakingBrowse {
                  added: [String: Date]) -> [SpeakingSample] {
         let term = keyword
         let rows = samples.filter {
-            scope.includes($0, tree: tree) && (term.isEmpty || $0.text.localizedCaseInsensitiveContains(term)
+            scope.includes($0, tree: tree) && (!favoritesOnly || tree.favorites.contains(.reading($0.id)))
+                && (term.isEmpty || tree.titles[.reading($0.id)]?.localizedCaseInsensitiveContains(term) == true || $0.text.localizedCaseInsensitiveContains(term)
                 || $0.fileName.localizedCaseInsensitiveContains(term))
         }
         return rows.sorted { lhs, rhs in
             if order == .name {
-                let comparison = lhs.fileName.localizedStandardCompare(rhs.fileName)
+                let comparison = (tree.titles[.reading(lhs.id)] ?? lhs.fileName)
+                    .localizedStandardCompare(tree.titles[.reading(rhs.id)] ?? rhs.fileName)
                 return comparison == .orderedSame ? lhs.id < rhs.id : comparison == .orderedAscending
             }
             return Self.newer(lhs, rhs, dates: order == .added ? added : dates)
@@ -51,7 +54,7 @@ struct SpeakingBrowse {
     }
 
     func recent(_ samples: [SpeakingSample], dates: [String: Date]) -> [SpeakingSample] {
-        guard scope == .all && keyword.isEmpty else { return [] }
+        guard !favoritesOnly && scope == .all && keyword.isEmpty else { return [] }
         var seen = Set<String>()
         let practiced = samples.filter { dates[$0.id] != nil && seen.insert($0.id).inserted }
         return Array(practiced.sorted { Self.newer($0, $1, dates: dates) }.prefix(3))
@@ -61,6 +64,7 @@ struct SpeakingBrowse {
 extension SpeakingBrowse {
     @MainActor
     mutating func placeImport(_ id: UUID, destination: UUID?, store: LearningFolderStore) throws {
+        favoritesOnly = false
         search = ""
         scope = .all
         if let destination {

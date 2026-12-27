@@ -3,10 +3,13 @@ import SwiftUI
 struct HomeworkExplainView: View {
     @Environment(HomeworkLibrary.self) private var library
     @Environment(LearningFolderStore.self) private var folders
+    @State private var edit = MaterialEdit()
+    @State private var selection = MaterialSelection()
     @State private var folderRequest: FolderRequest?
     @State private var viewModel: HomeworkExplainViewModel
     @State private var showingDetail = false
     @State private var choosingOriginal = false
+    @State private var confirmReuse = false
     @State private var pendingDeletion: UUID?
     @State private var query = HomeworkQuery()
     @State private var scope = HomeworkScope.all
@@ -22,7 +25,7 @@ struct HomeworkExplainView: View {
 
     var body: some View {
         let scoped = library.entries.filter { scope.contains($0, in: folders.tree) }
-        let results = scoped.filter { query.matches($0, now: now) }
+        let results = scoped.filter { query.matches($0, now: now, tree: folders.tree) }
         let timeline = HomeworkTimeline(entries: results, filter: filter, expanded: expanded, now: now)
         return NavigationStack {
             ScrollView {
@@ -35,8 +38,12 @@ struct HomeworkExplainView: View {
                     FolderManagerButton(request: $folderRequest)
                     if folders.available { folderNavigation }
                     if missingFolder { notice("文件夹已失效，已返回全部题目。") }
-                    if scope == .all && filter == nil && !query.active { recent }
+                    if !selection.active && scope == .all && filter == nil && !query.active { recent }
                     filterHeader(timeline, total: results.count)
+                    MaterialControls(selection: $selection, available: MaterialSelection.homework(results, kind: filter)) { key in
+                        guard case .homework(let id) = key else { return false }
+                        return library.delete(id: id)
+                    }
                     searchControls
                     if scoped.isEmpty && !library.entries.isEmpty {
                         Text("这里还没有题目，可以拍照或从相册添加。")
@@ -63,6 +70,9 @@ struct HomeworkExplainView: View {
             .background(CoachTheme.canvas)
             .foregroundStyle(CoachTheme.ink)
             .navigationTitle("拍照讲题")
+            .onChange(of: scope) { selection.clear() }
+            .onChange(of: query) { selection.clear() }
+            .onChange(of: filter) { selection.clear() }
             .onAppear { now = .now }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { now = .now }
@@ -76,6 +86,7 @@ struct HomeworkExplainView: View {
                     missingFolder = true
                 }
             }
+            .modifier(MaterialEditor(edit: $edit))
             .sheet(item: $folderRequest) { FolderBrowser(request: $0) }
             .navigationDestination(isPresented: $showingDetail) { detail }
             .confirmationDialog("从我的题目中删除？", isPresented: Binding(
@@ -95,6 +106,9 @@ struct HomeworkExplainView: View {
         let count = filter.map { timeline.counts[$0] ?? 0 } ?? total
         return HStack {
             Text("我的题目").font(CoachTheme.sectionTitle)
+            Button(selection.active ? "完成" : "选择") {
+                selection = MaterialSelection(active: !selection.active)
+            }.frame(minHeight: 44)
             Spacer()
             Menu {
                 Picker("筛选题型", selection: $filter) {
@@ -145,10 +159,18 @@ struct HomeworkExplainView: View {
     }
 
     private func questionRow(_ entry: HomeworkEntry) -> some View {
-        let title = HomeworkSamples.all.first { $0.id == entry.sampleID }?.preview
+        let title = folders.tree.titles[.homework(entry.id)] ?? HomeworkSamples.all.first { $0.id == entry.sampleID }?.preview
             ?? entry.question.split(whereSeparator: \.isNewline).prefix(2).joined(separator: " ")
         return HStack(spacing: CoachTheme.Space.small) {
+            if selection.active {
+                Button { selection.toggle(.homework(entry.id)) } label: {
+                    Image(systemName: selection.keys.contains(.homework(entry.id)) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(CoachTheme.accent).frame(width: 36, height: 44)
+                }
+                .accessibilityLabel(selection.keys.contains(.homework(entry.id)) ? "取消选中" : "选中")
+            }
             Button {
+                if selection.active { selection.toggle(.homework(entry.id)); return }
                 viewModel.open(entry)
                 showingDetail = true
             } label: {
@@ -179,22 +201,25 @@ struct HomeworkExplainView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Menu {
-                Button("选择文件夹", systemImage: "folder") {
-                    folderRequest = .assign(.homework(entry.id))
-                }
-                .disabled(!folders.available)
-                Menu("修改题型") {
-                    kindOptions(manual: entry.manualKind) { choice in
-                        library.reclassify(id: entry.id, as: choice)
+            if !selection.active {
+                Menu {
+                    MaterialMenuItems(edit: $edit, key: .homework(entry.id)).disabled(!folders.available)
+                    Button("选择文件夹", systemImage: "folder") {
+                        folderRequest = .assign(.homework(entry.id))
                     }
+                    .disabled(!folders.available)
+                    Menu("修改题型") {
+                        kindOptions(manual: entry.manualKind) { choice in
+                            library.reclassify(id: entry.id, as: choice)
+                        }
+                    }
+                    Button("删除题目", systemImage: "trash", role: .destructive) { pendingDeletion = entry.id }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3)
+                        .frame(width: 44, height: 44)
                 }
-                Button("删除题目", systemImage: "trash", role: .destructive) { pendingDeletion = entry.id }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.title3)
-                    .frame(width: 44, height: 44)
+                .accessibilityLabel("管理题目，\(title)")
             }
-            .accessibilityLabel("管理题目，\(title)")
         }
         .padding(.leading, CoachTheme.Space.page)
         .padding(.vertical, CoachTheme.Space.medium)
@@ -314,8 +339,16 @@ struct HomeworkExplainView: View {
                                 LatestExplanationLink(latest: latest)
                             }
                             CoachButton(title: vm.generationTitle) {
-                                vm.startExplanation(in: library)
-                                if vm.saveWarning == nil { revealSubmission() }
+                                if let match = library.matchingText(vm.trimmedQuestionText, editing: vm.entryID,
+                                                                    usingImage: vm.includeImage), match.id != vm.entryID {
+                                    confirmReuse = true
+                                } else { generate() }
+                            }
+                            .alert("题库中已有相同文字的题目", isPresented: $confirmReuse) {
+                                Button("继续讲解") { generate() }
+                                Button("取消", role: .cancel) {}
+                            } message: {
+                                Text("继续将复用已有题目并保留历次讲解。若正在修改另一题，两题会合并。")
                             }
                             .disabled(!vm.canStartExplanation)
                             .opacity(vm.canStartExplanation ? 1 : 0.55)
@@ -380,10 +413,15 @@ struct HomeworkExplainView: View {
 }
 
 private extension HomeworkExplainView {
+    func generate() {
+        viewModel.startExplanation(in: library)
+        if viewModel.saveWarning == nil { revealSubmission() }
+    }
+
     func revealSubmission() {
         now = .now
         guard let row = library.entries.first(where: { $0.id == viewModel.entryID }) else { return }
-        if !scope.contains(row, in: folders.tree) || !query.matches(row, now: now)
+        if !scope.contains(row, in: folders.tree) || !query.matches(row, now: now, tree: folders.tree)
             || (filter != nil && filter != row.kind) {
             scope = .all
             query = HomeworkQuery()
@@ -413,7 +451,7 @@ private extension HomeworkExplainView {
 
     var searchControls: some View {
         VStack(alignment: .leading) {
-            TextField("搜索题干", text: $query.text)
+            TextField("搜索题干或标题", text: $query.text)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
             HStack {
@@ -427,6 +465,7 @@ private extension HomeworkExplainView {
                     Label(query.period.rawValue, systemImage: "calendar").frame(minHeight: 44)
                 }
                 Spacer()
+                Toggle("只看收藏", isOn: $query.favoritesOnly).toggleStyle(.button)
                 if query.active || filter != nil {
                     Button("清空筛选") { query = HomeworkQuery(); filter = nil }
                         .frame(minHeight: 44)
@@ -487,7 +526,7 @@ private extension HomeworkExplainView {
                             viewModel.open(row)
                             showingDetail = true
                         } label: {
-                            Text(row.question).lineLimit(2).multilineTextAlignment(.leading)
+                            Text(folders.tree.titles[.homework(row.id)] ?? row.question).lineLimit(2).multilineTextAlignment(.leading)
                                 .frame(width: 160, alignment: .leading).padding(12)
                                 .background(CoachTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                         }

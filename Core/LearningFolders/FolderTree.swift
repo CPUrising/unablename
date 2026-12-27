@@ -12,6 +12,7 @@ struct LearningFolder: Identifiable, Codable, Equatable {
 }
 
 enum FolderIssue: String, LocalizedError {
+    case staleSelection = "资料列表已变化，请重新选择。"
     case empty = "请输入文件夹名称。"
     case duplicate = "同一层已有同名文件夹，请先改名。"
     case cycle = "不能移入自身或自己的子文件夹。"
@@ -25,6 +26,30 @@ enum FolderIssue: String, LocalizedError {
 struct FolderTree: Codable, Equatable {
     private(set) var folders: [UUID: LearningFolder] = [:]
     private(set) var assignments: [MaterialKey: UUID] = [:]
+
+    private(set) var titles: [MaterialKey: String] = [:]
+    private(set) var favorites: Set<MaterialKey> = []
+
+    init() {}
+
+    enum CodingKeys: CodingKey { case folders, assignments, titles, favorites }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        folders = try values.decode([UUID: LearningFolder].self, forKey: .folders)
+        assignments = try values.decode([MaterialKey: UUID].self, forKey: .assignments)
+        titles = try values.decodeIfPresent([MaterialKey: String].self, forKey: .titles) ?? [:]
+        favorites = try values.decodeIfPresent(Set<MaterialKey>.self, forKey: .favorites) ?? []
+    }
+
+    mutating func setTitle(_ title: String?, for key: MaterialKey) {
+        let value = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        titles[key] = value?.isEmpty == false ? value : nil
+    }
+
+    mutating func toggleFavorite(_ key: MaterialKey) {
+        if !favorites.insert(key).inserted { favorites.remove(key) }
+    }
 
     func children(of parent: UUID?) -> [LearningFolder] {
         folders.values.filter { $0.parent == parent }.sorted {
@@ -106,16 +131,22 @@ extension FolderTree {
 extension FolderTree {
     mutating func mergeHomework(from source: UUID, into target: UUID) {
         guard source != target else { return }
+        let oldTitle = titles.removeValue(forKey: .homework(source))
+        if titles[.homework(target)] == nil { titles[.homework(target)] = oldTitle }
+        if favorites.remove(.homework(source)) != nil { favorites.insert(.homework(target)) }
         let previous = assignments.removeValue(forKey: .homework(source))
         if assignments[.homework(target)] == nil { assignments[.homework(target)] = previous }
     }
 
     mutating func reconcile(homework: Set<UUID>? = nil, customAudio: Set<String>? = nil) {
-        assignments = assignments.filter { key, _ in
+        func valid(_ key: MaterialKey) -> Bool {
             switch key {
             case .homework(let id): return homework?.contains(id) ?? true
             case .reading(let id): return !id.hasPrefix("custom-") || (customAudio?.contains(id) ?? true)
             }
         }
+        assignments = assignments.filter { valid($0.key) }
+        titles = titles.filter { valid($0.key) }
+        favorites = favorites.filter(valid)
     }
 }
